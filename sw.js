@@ -1,5 +1,5 @@
 /* غِراس رجب — Service Worker: يعمل التطبيق دون إنترنت بعد أول تحميل */
-const VERSION = 'ghiras-v2.0.0';
+const VERSION = 'ghiras-v2.0.1';
 const SHELL = ['./', './index.html', './css/style.css', './js/config.js', './js/content.js', './js/app.js', './manifest.webmanifest',
   './icons/icon.svg', './icons/icon-192.png', './icons/icon-512.png', './icons/maskable-512.png'];
 
@@ -20,7 +20,7 @@ self.addEventListener('fetch', e => {
   }
   if (url.origin !== location.origin) return; // يشمل عدّاد الزوار: لا يُخزَّن
   // الشبكة أولًا لملفات التطبيق (لجلب التحديثات)، ثم الذاكرة عند انقطاع الإنترنت
-  e.respondWith(fetch(req).then(res => { const copy = res.clone(); caches.open(VERSION).then(c => c.put(req, copy)); return res; })
+  e.respondWith(fetch(req, { cache: 'no-cache' }).then(res => { const copy = res.clone(); caches.open(VERSION).then(c => c.put(req, copy)); return res; })
     .catch(() => caches.match(req).then(hit => hit || caches.match('./index.html'))));
 });
 self.addEventListener('notificationclick', e => {

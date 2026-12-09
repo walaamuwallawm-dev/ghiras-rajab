@@ -747,6 +747,7 @@
     applyTheme();
     app.innerHTML = `${previewBanner()}<div class="${lastTab !== tab ? 'view' : ''}">${views[tab]()}</div>`;
     lastTab = tab; renderNav();
+    const hs = document.getElementById('hitsSlot'); if (hs && hitsImg) hs.appendChild(hitsImg);
     if (!preview) setTimeout(checkTransition, 50);
   }
   const secTitle = (t, small) => `<div class="section-title"><h2>${t}</h2><span class="orn"></span>${small ? `<small>${small}</small>` : ''}</div>`;
@@ -1120,6 +1121,10 @@
         <div class="row" style="margin:12px 0">${perm === 'granted' ? '<span class="done-pill">✓ إشعارات النظام مفعّلة</span>' : perm === 'denied' ? '<span class="note">إشعارات النظام مرفوضة من إعدادات المتصفح.</span>' : perm === 'unsupported' ? '<span class="note">المتصفح لا يدعم إشعارات النظام.</span>' : '<button class="btn btn-gold" data-act="notif-perm">السماح بإشعارات النظام</button>'}<button class="btn btn-soft btn-sm" data-act="notif-test">تجربة تذكير</button></div>
         ${state.reminders.map(rm => `<div class="set-row"><div class="lbl"><b>${rm.icon} ${rm.title}</b><span>${rm.days.length === 7 ? 'يوميًا' : rm.days.map(d => (rm.id.includes('fast') ? 'مساء ' : '') + WD[d]).join('، ')}${rm.hint ? ' · ' + rm.hint : ''}</span></div><input class="input" type="time" value="${rm.time}" data-act="rem-time" data-arg="${rm.id}"><label class="switch"><input type="checkbox" ${rm.enabled ? 'checked' : ''} data-act="rem-toggle" data-arg="${rm.id}"><span></span></label></div>`).join('')}
         <p class="note">لا يُنسب لوقت الأربعاء بعد العصر فضيلة مخصوصة أو ضمان لاستجابة الدعاء؛ هو تذكير تنظيمي. تذكيرات الغِراس الشخصية تُضبط من صفحة «غِراسي».</p></article>
+      ${CFG.showVisitorCount !== false ? `${secTitle('زوار التطبيق')}<article class="card">${SITE_OK
+        ? `<div id="hitsSlot" class="hits-slot"></div><p style="margin-top:8px">الرقم الأول: مرات فتح التطبيق <b>اليوم</b>، والثاني: <b>الإجمالي</b> منذ تفعيل العداد.</p><a class="btn btn-soft btn-sm" style="margin-top:8px;text-decoration:none" href="${HITS_BASE}/" target="_blank" rel="noopener">عرض الإحصاءات المفصّلة ↗</a>`
+        : '<p class="note">يظهر عدد الزوار على رابط الموقع المنشور فقط (github.io).</p>'}
+        <p class="note">يُعدّ كل فتح للتطبيق مرة واحدة، دون جمع أي إنجازات أو بيانات شخصية.</p></article>` : ''}
       ${CFG.goatcounterCode && CFG.showVisitorCount !== false ? `${secTitle('زوار التطبيق')}<article class="card"><div class="visits"><span style="font-size:2rem">👥</span><div><b id="visitCount">${visits ? esc(visits.unique || visits.count) : '…'}</b><div style="color:var(--muted);font-size:.85rem">${visits ? 'زائرًا فتحوا التطبيق' + (visits.count ? ' · ' + esc(visits.count) + ' مرة فتح' : '') : (navigator.onLine ? 'جارٍ التحميل' : 'يظهر العدد عند الاتصال بالإنترنت')}</div></div></div><p class="note">يُعدّ عدد مرات فتح التطبيق فقط، دون أي إنجازات أو بيانات شخصية.</p></article>` : ''}
       ${secTitle('بياناتك وخصوصيتك')}
       <article class="card"><div class="callout info">جميع إنجازاتك محفوظة محليًا في هذا المتصفح على هذا الجهاز فقط، دون حسابات أو خوادم. إن مسحت بيانات المتصفح أو انتقلت إلى جهاز آخر فلن تظهر بياناتك هناك، لذا صدّر نسخة احتياطية بين حين وآخر.</div>
@@ -1453,9 +1458,19 @@
 
   /* ================= البدء ================= */
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
-    window.addEventListener('load', () => { navigator.serviceWorker.register('sw.js').catch(() => { }); });
+    const hadCtrl = !!navigator.serviceWorker.controller; let reloaded = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadCtrl && !reloaded) { reloaded = true; location.reload(); } });
+    window.addEventListener('load', () => { navigator.serviceWorker.register('sw.js').then(r => r.update && r.update()).catch(() => { }); });
   }
-  // عدّاد الزوار (اختياري) — يعمل فقط على الموقع المنشور
+  // عدّاد الزوار عبر hits.sh — مجاني وبلا حساب، يعدّ مرات فتح التطبيق فقط (دون أي بيانات شخصية)
+  const SITE_OK = location.protocol === 'https:' && /github\.io$/.test(location.hostname);
+  const HITS_BASE = 'https://hits.sh/' + location.host + location.pathname.replace(/\/(index\.html)?$/, '');
+  let hitsImg = null;
+  if (SITE_OK && CFG.showVisitorCount !== false) {
+    try { hitsImg = new Image(); hitsImg.alt = 'عدد مرات فتح التطبيق: اليوم / الإجمالي'; hitsImg.className = 'hits-badge';
+      hitsImg.src = HITS_BASE + '.svg?view=today-total&label=' + encodeURIComponent('visits today / total') + '&color=%231f6b4f&labelColor=%23555555'; } catch (e) { }
+  }
+  // عدّاد GoatCounter (اختياري) — يعمل فقط على الموقع المنشور
   (function visitorCounter() {
     const code = (CFG.goatcounterCode || '').trim(); if (!/^[a-z0-9-]+$/i.test(code)) return;
     if (location.protocol !== 'https:' || /claude\.ai$|claudeusercontent|localhost/.test(location.hostname)) return;

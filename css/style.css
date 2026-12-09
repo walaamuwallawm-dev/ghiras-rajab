@@ -652,3 +652,6 @@ textarea.input{min-height:auto; line-height:1.7}
 .t-fade{animation:fadeIn 1.5s ease both}
 @media (max-width:420px){.letter-env{width:90px}.ten-row{gap:3px}.ten-night small{display:none}}
 @media (prefers-reduced-motion:reduce){.t-shaban .t-bg::after,.t-ramadan .t-bg::after{opacity:1}}
+
+.hits-slot{min-height:24px}
+.hits-badge{height:26px; width:auto; display:block}
