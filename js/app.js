@@ -103,10 +103,11 @@
     const s = state.settings;
     const auto = detectRajab(todayKey());
     let start = auto.start, L = auto.L, year = auto.year;
-    if (!s.autoStart && s.rajabStart) {
-      start = s.rajabStart;
-      const p = umalqura(addDays(start, 10)); year = p && p.m === 7 ? p.y : (p ? p.y : year);
-    }
+    // التاريخ الرسمي المعتمد من صاحبة التطبيق (config.js) يتقدّم على الحساب التقديري
+    const off = CFG.rajabStart && /^\d{4}-\d{2}-\d{2}$/.test(CFG.rajabStart) ? CFG.rajabStart : null;
+    if (!s.autoStart && s.rajabStart) start = s.rajabStart;
+    else if (off && diff(todayKey(), off) < 90 && diff(off, auto.start) <= 3 && diff(off, auto.start) >= -3) { start = off; if (CFG.rajabLength === 29 || CFG.rajabLength === 30) L = CFG.rajabLength; }
+    if (start !== auto.start) { const p = umalqura(addDays(start, 10)); if (p) year = p.y; }
     if (s.monthLength === 29 || s.monthLength === 30) L = s.monthLength;
     // فرق الإزاحة بين الحساب (أم القرى) وبداية الشهر المعتمدة لدى المستخدم
     let shift = 0;
@@ -118,11 +119,18 @@
   function hijri(k) {
     const r = rajabInfo(); const off = diff(k, r.start);
     if (off >= 0 && off < r.L) return { d: off + 1, m: 7, y: r.year };
+    // الشهر السابق لرجب (جمادى الآخرة): يُحسب طوله من بدايته التقديرية حتى بداية رجب المعتمدة
+    if (off < 0 && off >= -30) {
+      let p6 = null;
+      for (let i = 1; i <= 36; i++) { const q = umalqura(addDays(r.start, -i)); if (q && q.m === 6 && q.d === 1) { p6 = addDays(r.start, -i); break; } }
+      if (p6) { const len = Math.min(30, Math.max(29, diff(r.start, p6))); if (-off <= len) return { d: len + off + 1, m: 6, y: r.year }; }
+    }
+    // شعبان: يُحسب من نهاية رجب المعتمدة
+    const ram = ramadanInfo(); const rs = ram ? ram.start : null;
+    if (rs && k >= rs && diff(k, rs) < 30) return { d: diff(k, rs) + 1, m: 9, y: r.year };
+    if (off >= r.L && off < r.L + 30 && (!rs || k < rs)) return { d: off - r.L + 1, m: 8, y: r.year };
     const p = umalqura(addDays(k, -r.shift));
-    if (!p) return null;
-    if (off >= r.L && p.m === 7) return { d: off - r.L + 1, m: 8, y: p.y };
-    if (off < 0 && p.m === 7) return { d: 30, m: 6, y: p.y };
-    return p;
+    return p || null;
   }
   function hijriStr(k, noYear) { const h = hijri(k); if (!h) return ''; return h.d + ' ' + H_MONTHS[h.m - 1] + (noYear || !h.y ? '' : ' ' + h.y + ' هـ'); }
 
@@ -132,10 +140,11 @@
     let start = null, manual = false;
     if (st.ramadanStart && diff(tk, st.ramadanStart) < 30) { start = st.ramadanStart; manual = true; }
     if (!start) {
-      const shift = rajabInfo().shift || 0;
-      for (let i = -29; i < 420; i++) {
+      const cr = CFG.ramadanStart && /^\d{4}-\d{2}-\d{2}$/.test(CFG.ramadanStart) && diff(tk, CFG.ramadanStart) < 30 ? CFG.ramadanStart : null;
+      if (cr) start = cr;
+      else for (let i = -29; i < 420; i++) {
         const k = addDays(tk, i); const p = umalqura(k);
-        if (p && p.m === 9 && p.d === 1) { start = addDays(k, shift); break; }
+        if (p && p.m === 9 && p.d === 1) { start = k; break; }
       }
     }
     if (!start) return null;

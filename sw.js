@@ -1,5 +1,5 @@
 /* غِراس رجب — Service Worker: يعمل التطبيق دون إنترنت بعد أول تحميل */
-const VERSION = 'ghiras-v1.2.1';
+const VERSION = 'ghiras-v1.3.0';
 const SHELL = ['./', './index.html', './css/style.css', './js/config.js', './js/content.js', './js/app.js', './manifest.webmanifest',
   './icons/icon.svg', './icons/icon-192.png', './icons/icon-512.png', './icons/maskable-512.png'];
 
