@@ -26,7 +26,8 @@
       { id: 'wed-dua', icon: '🤲', title: 'وقت للدعاء', body: 'خصّص وقتًا للدعاء لأهلك وأقاربك ولكل مريض ومهموم.', time: '15:30', days: [3], enabled: true, hint: 'بعد العصر — اضبط الوقت حسب وقت صلاة العصر في بلدك' },
       { id: 'quran', icon: '📖', title: 'وردك من القرآن', body: 'حان وقت جزء اليوم من «رحلتي مع القرآن».', time: '08:00', days: [0, 1, 2, 3, 4, 5, 6], enabled: true },
       { id: 'adhkar', icon: '📿', title: 'غِراس الذكر', body: 'الاستغفار والصلاة على النبي ﷺ والحوقلة.', time: '17:00', days: [0, 1, 2, 3, 4, 5, 6], enabled: true },
-      { id: 'qiyam', icon: '✨', title: 'خلوة مع الله', body: 'تذكير بقيام الليل ولو بركعتين.', time: '22:30', days: [0, 1, 2, 3, 4, 5, 6], enabled: true }
+      { id: 'qiyam', icon: '✨', title: 'خلوة مع الله', body: 'تذكير بقيام الليل ولو بركعتين.', time: '22:30', days: [0, 1, 2, 3, 4, 5, 6], enabled: true },
+      { id: 'iftar-dua', icon: '🤲', title: 'دعاء قبل الإفطار', body: 'تذكير بالدعاء قبل أذان المغرب.', time: '17:15', days: [0, 1, 2, 3, 4, 5, 6], enabled: false, hint: 'في رمضان فقط — اضبطه قبل المغرب بقليل' }
     ];
   }
   function defaultState() {
@@ -34,6 +35,8 @@
       version: 1, created: Date.now(), seed: Math.floor(Math.random() * 1000),
       settings: { tz: 'Asia/Amman', autoStart: true, rajabStart: null, monthLength: null, nightEndHour: 5 },
       days: {}, juz: {}, qiyam: {}, habits: [], favorites: [],
+      // إضافات شعبان ورمضان (الإصدار 2) — مفاتيح جديدة فقط، دون تغيير مفاتيح رجب
+      khatmas: [], duaBook: [], ramadanGoals: [], taraweeh: {}, seen: {}, letter: null,
       reminders: defaultReminders(), notifLog: [], fired: {}, unread: 0
     };
   }
@@ -52,12 +55,14 @@
     } catch (e) { return base; }
   }
   let state = load();
-  function save() { state.updated = Date.now(); store.set(JSON.stringify(state)); }
+  let preview = null, fakeToday = null; // وضع المعاينة
+  function save() { if (preview) return; state.updated = Date.now(); store.set(JSON.stringify(state)); }
 
   /* ================= التاريخ ================= */
   const tz = () => (state.settings.tz === 'device' ? undefined : state.settings.tz);
   const pad = n => String(n).padStart(2, '0');
   function todayKey() {
+    if (fakeToday) return fakeToday;
     try { return new Intl.DateTimeFormat('en-CA', { timeZone: tz(), year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()); }
     catch (e) { const d = new Date(); return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); }
   }
@@ -99,6 +104,7 @@
   }
   let rajabCache = null;
   function rajabInfo() {
+    if (preview && preview.rajab) return preview.rajab;
     if (rajabCache) return rajabCache;
     const s = state.settings;
     const auto = detectRajab(todayKey());
@@ -211,9 +217,9 @@
 
   /* ================= غرسة اليوم ================= */
   function usedGhiras(exceptKey) {
-    const r = rajabInfo(); const from = addDays(r.start, -30); const used = new Set();
+    const pd = phaseDay(exceptKey); const from = pd.p === 'rajab' ? addDays(pd.start, -30) : pd.start; const used = new Set();
     Object.keys(state.days).forEach(k => {
-      if (k === exceptKey || k < from || k > r.end) return;
+      if (k === exceptKey || k < from || k > pd.end) return;
       const g = state.days[k].ghirsa; if (g) { used.add(g.id); (g.skipped || []).forEach(x => used.add(x)); }
     });
     return used;
@@ -253,23 +259,30 @@
   const freqLabel = h => ({ daily: 'يومي', weekly: 'أسبوعي — ' + (h.days || []).map(d => WD[d]).join('، '), days: 'أيام محددة: ' + (h.days || []).map(d => WD[d]).join('، '), once: 'مرة واحدة' }[h.freq] || 'يومي');
 
   /* ================= المحصلة ================= */
-  let summaryRange = 'rajab';
-  function inRange(k) { if (summaryRange === 'all') return true; const r = rajabInfo(); return k >= r.start && k <= r.end; }
+  let summaryRange = null; // rajab | shaban | ramadan | all
+  function rangeBounds(rg) { if (rg === 'all') return null; const b = seasonBounds()[rg]; return b ? [b[0], b[1]] : null; }
+  function inRange(k) { const rb = rangeBounds(summaryRange || curPhase()); return !rb || (k >= rb[0] && k <= rb[1]); }
+  function nightInRange(nk) { const rb = rangeBounds(summaryRange || curPhase()); return !rb || (nk >= addDays(rb[0], -1) && nk <= addDays(rb[1], -1)); }
   function totals() {
-    const t = { istighfar: 0, salawat: 0, hawqala: 0, fasts: 0, ghiras: 0, nights: 0, rakaat: 0, habits: {}, activeDays: 0, points: 0 };
+    const t = { istighfar: 0, salawat: 0, hawqala: 0, fasts: 0, ghiras: 0, nights: 0, rakaat: 0, habits: {}, activeDays: 0, points: 0,
+      steps: 0, rfast: 0, rExcuse: 0, taraNights: 0, taraRakaat: 0, worshipNights: 0, bookPrays: 0, juzRead: 0 };
     Object.keys(state.days).forEach(k => {
       if (!inRange(k)) return; const d = state.days[k]; let any = false;
       if (d.dhikr) C.dhikr.forEach(x => { const v = d.dhikr[x.id] || 0; t[x.id] += v; if (v > 0) { any = true; t.points++; } });
       if (d.fast) { t.fasts++; any = true; t.points++; }
       if (d.ghirsa && d.ghirsa.done) { t.ghiras++; any = true; t.points++; }
+      if (d.step && d.step.done) { t.steps++; any = true; t.points++; }
+      if (d.rfast === 'done') { t.rfast++; any = true; t.points++; } else if (d.rfast) t.rExcuse++;
       if (d.habits) state.habits.forEach(h => { const v = d.habits[h.id] || 0; if (v > 0) { const o = t.habits[h.id] = t.habits[h.id] || { sum: 0, days: 0, full: 0 }; o.sum += v; o.days++; if (habitDone(h, k)) { o.full++; t.points++; } any = true; } });
       if (any) t.activeDays++;
     });
-    const r = rajabInfo();
-    Object.keys(state.qiyam).forEach(nk => {
-      const ok = summaryRange === 'all' || (nk >= addDays(r.start, -1) && nk <= addDays(r.end, -1));
-      if (ok && state.qiyam[nk] && state.qiyam[nk].rakaat > 0) { t.nights++; t.rakaat += state.qiyam[nk].rakaat; t.points++; }
-    });
+    const nightsSet = new Set();
+    Object.keys(state.qiyam).forEach(nk => { if (nightInRange(nk) && state.qiyam[nk] && state.qiyam[nk].rakaat > 0) { t.nights++; t.rakaat += state.qiyam[nk].rakaat; t.points++; nightsSet.add(nk); } });
+    Object.keys(state.taraweeh || {}).forEach(nk => { const v = state.taraweeh[nk]; if (nightInRange(nk) && v && v.rakaat > 0) { t.taraNights++; t.taraRakaat += v.rakaat; t.points++; nightsSet.add(nk); } });
+    t.worshipNights = nightsSet.size;
+    (state.duaBook || []).forEach(d => Object.keys(d.prayed || {}).forEach(k => { if (inRange(k)) { t.bookPrays++; t.points++; } }));
+    Object.values(state.juz).forEach(x => { if (x.done && (!x.date || inRange(x.date))) t.juzRead++; });
+    (state.khatmas || []).forEach(km => Object.values(km.juz || {}).forEach(x => { if (x.done && inRange(x.date)) { t.juzRead++; t.points++; } }));
     t.points += juzStats().done;
     return t;
   }
@@ -408,8 +421,316 @@
         <path d="M0 0C-7 -30 6 ${trunkTop * 0.55} 0 ${trunkTop}" stroke="url(#gTrunk)" stroke-width="12" fill="none" stroke-linecap="round"/>
         ${br}${leaves}${flowers}${lant}
       </g></g>
+      ${gardenSeasonLayer(curPhase(), points)}
     </svg>`;
   }
+
+  /* ================= مواسم الرحلة: رجب ← شعبان ← رمضان ================= */
+  function seasonBounds() {
+    if (preview && preview.bounds) return preview.bounds;
+    const r = rajabInfo(); const ram = ramadanInfo();
+    const shabanStart = addDays(r.start, r.L);
+    const ramStart = ram && ram.start > shabanStart ? ram.start : addDays(shabanStart, 29);
+    const ramLen = (CFG.ramadanLength === 29 || CFG.ramadanLength === 30) ? CFG.ramadanLength : 30;
+    return { rajab: [r.start, r.end, r.L], shaban: [shabanStart, addDays(ramStart, -1), diff(ramStart, shabanStart)], ramadan: [ramStart, addDays(ramStart, ramLen - 1), ramLen], year: r.year };
+  }
+  function phaseOf(k) { const b = seasonBounds(); if (k >= b.ramadan[0]) return 'ramadan'; if (k >= b.shaban[0]) return 'shaban'; return 'rajab'; }
+  const curPhase = () => phaseOf(todayKey());
+  function phaseDay(k) { const p = phaseOf(k); const b = seasonBounds()[p]; return { p, n: diff(k, b[0]) + 1, len: b[2], start: b[0], end: b[1] }; }
+  function applyTheme() {
+    const p = curPhase(); const S = C.seasons[p];
+    if (document.body.dataset.phase !== p) document.body.dataset.phase = p;
+    const h1 = $('.brand h1'), tg = $('.brand p');
+    if (h1 && h1.textContent !== S.name) h1.textContent = S.name;
+    if (tg && tg.textContent !== S.tagline) tg.textContent = S.tagline;
+    document.title = S.name + ' — ' + S.tagline;
+    const m = document.querySelector('meta[name=theme-color]'); if (m) m.setAttribute('content', S.color);
+  }
+
+  /* ---------- خطوة نحو رمضان ---------- */
+  function getStep(k) {
+    const d = ensureDay(k);
+    if (d.step && C.steps[d.step.i] !== undefined) return d.step;
+    const b = seasonBounds().shaban; const used = new Set();
+    Object.keys(state.days).forEach(x => { if (x !== k && x >= b[0] && x <= b[1] && state.days[x].step) used.add(state.days[x].step.i); });
+    let pool = C.steps.map((_, i) => i).filter(i => !used.has(i)); if (!pool.length) pool = C.steps.map((_, i) => i);
+    d.step = { i: pool[Math.floor(Math.random() * pool.length)], done: false }; save();
+    return d.step;
+  }
+
+  /* ---------- الختمات الإضافية (شعبان/رمضان) ---------- */
+  function juzForDay(n, len) { if (n < 1 || n > len) return []; const a = Math.floor((n - 1) * 30 / len) + 1, b = Math.floor(n * 30 / len); const out = []; for (let j = a; j <= b; j++) out.push(j); return out; }
+  function khatmaStats(k) { const done = Object.values(k.juz || {}).filter(x => x.done).length; return { done, remaining: 30 - done, pct: Math.round(done / 30 * 100) }; }
+  function activeKhatma() { const p = curPhase(); const y = seasonBounds().year; return (state.khatmas || []).filter(k => k.phase === p && k.year === y && khatmaStats(k).done < 30).slice(-1)[0] || null; }
+  function startKhatma(p) {
+    const tk = todayKey(); const b = seasonBounds()[p]; const y = seasonBounds().year;
+    const len = Math.max(1, diff(b[1], tk) + 1);
+    state.khatmas = state.khatmas || [];
+    const n = state.khatmas.filter(k => k.phase === p && k.year === y).length;
+    state.khatmas.push({ id: uid(), phase: p, year: y, title: (p === 'shaban' ? 'ختمة شعبان' : 'ختمة رمضان') + (n ? ' ' + (n + 1) : ''), start: tk, len, juz: {} });
+    save();
+  }
+
+  /* ---------- الحديقة حسب الموسم ---------- */
+  function gardenSeasonLayer(p, points) {
+    if (p === 'rajab') return '';
+    let out = '';
+    if (p === 'shaban') {
+      for (let i = 0; i < 7; i++) { const x = 120 + i * 27 + (i % 2) * 9; out += `<g class="drop" style="animation-delay:${(i * 0.55).toFixed(2)}s"><path d="M${x} 40c-4 6-6 9-6 12a6 6 0 0 0 12 0c0-3-2-6-6-12z" fill="#8fb6e8" opacity=".85"/></g>`; }
+      const buds = Math.min(14, 3 + Math.floor(points / 6));
+      for (let i = 0; i < buds; i++) { const a = i * 2.39996, r = 18 + (i * 7) % 60; const x = 200 + Math.cos(a) * r * 1.3, y = 262 - 60 - (16 + ((i * 37) % 120)) * (0.45 + 0.55 * Math.min(1, points / 90)); out += `<g transform="translate(${x.toFixed(1)} ${y.toFixed(1)})" class="grow-leaf" style="animation-delay:${600 + i * 70}ms"><ellipse rx="4" ry="6" fill="#9b7fd6"/><ellipse rx="2" ry="4" cy="-1" fill="#c9b6f0"/><path d="M0 5l-3 4M0 5l3 4" stroke="#4f8a4a" stroke-width="1.4"/></g>`; }
+    } else {
+      const fl = Math.min(18, 5 + Math.floor(points / 5));
+      for (let i = 0; i < fl; i++) { const a = i * 2.39996, r = 14 + (i * 11) % 66; const x = 200 + Math.cos(a) * r * 1.35, y = 262 - 62 - (14 + ((i * 41) % 124)) * (0.45 + 0.55 * Math.min(1, points / 90)); const c = ['#f6c9d0', '#fff3d6', '#c9d6ff', '#f9e1a8'][i % 4];
+        out += `<g transform="translate(${x.toFixed(1)} ${y.toFixed(1)})"><g class="grow-leaf" style="animation-delay:${500 + i * 60}ms">${[0, 72, 144, 216, 288].map(t => `<ellipse cy="-5" rx="3.6" ry="5.8" fill="${c}" transform="rotate(${t})"/>`).join('')}<circle r="2.8" fill="#e0a93a"/></g></g>`; }
+      [[120, 70], [292, 58]].forEach(([x, y], i) => { out += `<g transform="translate(${x} ${y})"><g class="sway" style="animation-delay:-${i * 2}s"><path d="M0 -60v52" stroke="#c89b3c" stroke-width="1.3"/><circle cy="20" r="22" fill="#ffd76a" opacity=".35" class="sh-pulse"/><path d="M-7 -8h14l3 5v22l-3 5H-7l-3-5V-3z" fill="#f6dc93" stroke="#a87b25"/><path d="M-5 24h10l-2 4h-6z" fill="#a87b25"/></g></g>`; });
+    }
+    return out;
+  }
+
+  /* ---------- شاشة الانتقال بين الأشهر ---------- */
+  let overlayOpen = false;
+  function transitionKey(p) { return p + '-' + (seasonBounds().year || ''); }
+  function checkTransition() {
+    if (overlayOpen) return;
+    const p = curPhase(); if (p === 'rajab') return;
+    state.seen = state.seen || {};
+    if (!state.seen[transitionKey(p)]) { showTransition(p, true); return; }
+    if (p === 'ramadan') letterArrival();
+  }
+  function letterArrival() {
+    const L = state.letter; if (!L || !L.savedAt || L.notified) return;
+    L.notified = Date.now(); save();
+    notify({ icon: '💌', title: C.letter.arrived, body: 'افتح الظرف في صفحة «يومي» واقرأ ما كتبته لنفسك.', key: 'letter' });
+  }
+  function transitionScene(p) {
+    const drops = p === 'shaban' ? Array.from({ length: 9 }, (_, i) => `<path class="t-drop" style="animation-delay:${(0.4 + i * 0.35).toFixed(2)}s" d="M${150 + (i * 23) % 100} 10c-5 8-8 12-8 16a8 8 0 0 0 16 0c0-4-3-8-8-16z" fill="#a9c8f0"/>`).join('') : '';
+    const buds = p === 'shaban' ? [[-34, -96], [30, -118], [-20, -150], [24, -70], [2, -172]].map(([x, y], i) => `<g transform="translate(${x} ${y})"><g class="t-bud" style="animation-delay:${(2.6 + i * 0.35).toFixed(2)}s"><ellipse rx="7" ry="10" fill="#9b7fd6"/><ellipse rx="3.5" ry="6.5" cy="-2" fill="#d6c7f5"/></g></g>`).join('') : '';
+    const flowers = p === 'ramadan' ? [[-34, -96], [30, -118], [-20, -150], [24, -70], [2, -172], [-44, -130], [44, -150]].map(([x, y], i) => `<g transform="translate(${x} ${y})"><g class="t-bloom" style="animation-delay:${(1.2 + i * 0.3).toFixed(2)}s">${[0, 72, 144, 216, 288].map(t => `<ellipse cy="-7" rx="5" ry="8" fill="${['#f6c9d0', '#fff3d6', '#cfdcff'][i % 3]}" transform="rotate(${t})"/>`).join('')}<circle r="4" fill="#e0a93a"/></g></g>`).join('') : '';
+    const lanterns = p === 'ramadan' ? [[70, 0], [330, 0]].map(([x], i) => `<g transform="translate(${x} 0)"><path d="M0 0v58" stroke="#e6c06a" stroke-width="1.5"/><circle cy="88" r="34" fill="#ffd76a" class="t-glow" style="animation-delay:${(0.8 + i * 0.5).toFixed(1)}s"/><path d="M-10 60h20l-4-6h-12z" fill="#f1d58c"/><path d="M-13 64h26c4 10 4 34 0 44h-26c-4-10-4-34 0-44z" fill="rgba(255,236,170,.25)" stroke="#f1d58c" stroke-width="2.4"/><path d="M-16 108h32l-4 7h-24z" fill="#f1d58c"/></g>`).join('') : '';
+    const leaves = [[-8, -60, -55], [8, -74, 55], [-8, -100, -60], [8, -112, 60], [-6, -140, -50], [6, -150, 50], [0, -184, 0]].map(([x, y, r], i) => `<g transform="translate(${x} ${y}) rotate(${r})"><path class="t-leaf" style="animation-delay:${(p === 'shaban' ? 1.6 + i * 0.22 : 0).toFixed(2)}s" d="M0 0C9-5 14-17 0-30C-14-17-9-5 0 0z" fill="url(#tLeaf)"/></g>`).join('');
+    return `<svg class="t-scene" viewBox="0 0 400 320" aria-hidden="true"><defs>
+        <linearGradient id="tLeaf" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#b9dc8f"/><stop offset="1" stop-color="#3f8a5c"/></linearGradient>
+        <linearGradient id="tGold" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fff1bf"/><stop offset="1" stop-color="#c89b3c"/></linearGradient></defs>
+      ${p === 'ramadan' ? '<path d="M292 34a30 30 0 1 0 16 53 26 26 0 1 1-16-53z" fill="url(#tGold)" class="t-fade"/>' : ''}
+      ${lanterns}${drops}
+      <ellipse cx="200" cy="300" rx="120" ry="14" fill="rgba(255,255,255,.12)"/>
+      <path d="M150 300c10-14 90-14 100 0z" fill="#7a5a34"/>
+      <g transform="translate(200 296)"><g class="t-grow"><path d="M0 0C-6-60 8-120 0-190" stroke="#8a6a3a" stroke-width="7" fill="none" stroke-linecap="round"/>${leaves}${buds}${flowers}</g></g>
+    </svg>`;
+  }
+  function showTransition(p, mark) {
+    const T = C.transitions[p]; overlayOpen = true;
+    const ov = document.createElement('div'); ov.className = 'transition t-' + p; ov.id = 'transition'; ov.setAttribute('role', 'dialog'); ov.setAttribute('aria-modal', 'true'); ov.setAttribute('aria-label', T.title);
+    const base = p === 'shaban' ? 3.0 : 2.4;
+    ov.innerHTML = `<div class="t-bg"></div><button class="t-skip" data-act="t-close">تخطٍّ ✕</button>
+      <div class="t-inner">${transitionScene(p)}
+        <div class="t-lines">${T.lines.map((l, i) => `<p class="t-line" style="animation-delay:${(0.6 + i * 1.4).toFixed(1)}s">${l}</p>`).join('')}</div>
+        <h2 class="t-title" style="animation-delay:${(base + T.lines.length * 0.9).toFixed(1)}s">${T.title}</h2>
+        <button class="btn t-go" style="animation-delay:${(base + T.lines.length * 0.9 + 0.7).toFixed(1)}s" data-act="t-close">${T.button}</button></div>`;
+    document.body.appendChild(ov); document.body.style.overflow = 'hidden';
+    ov._mark = mark ? transitionKey(p) : null; ov._phase = p;
+    setTimeout(() => { const b = ov.querySelector('.t-go'); b && b.focus({ preventScroll: true }); }, 200);
+  }
+  function closeTransition() {
+    const ov = $('#transition'); if (!ov) return;
+    if (ov._mark) { state.seen = state.seen || {}; state.seen[ov._mark] = Date.now(); save(); }
+    const p = ov._phase; ov.classList.add('t-out');
+    setTimeout(() => { ov.remove(); overlayOpen = false; document.body.style.overflow = ''; if (p === 'ramadan') letterArrival(); }, 450);
+  }
+
+  /* ---------- رسالة إلى نفسي في رمضان ---------- */
+  function envelopeSVG(open, glow) {
+    return `<svg class="env ${open ? 'open' : ''} ${glow ? 'glow' : ''}" viewBox="0 0 200 140" aria-hidden="true"><defs>
+      <linearGradient id="envB" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#8a6cc8"/><stop offset="1" stop-color="#5b3f8f"/></linearGradient>
+      <linearGradient id="envF" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#9f84d8"/><stop offset="1" stop-color="#6b4ca5"/></linearGradient>
+      <linearGradient id="envG" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fff1bf"/><stop offset="1" stop-color="#c89b3c"/></linearGradient></defs>
+      <rect class="env-paper" x="30" y="${open ? 6 : 40}" width="140" height="90" rx="6" fill="#fffdf6" stroke="#e8dcb8"/>
+      <path class="env-lines" d="M48 ${open ? 26 : 60}h104M48 ${open ? 40 : 74}h104M48 ${open ? 54 : 88}h70" stroke="#d8c79a" stroke-width="3" stroke-linecap="round"/>
+      <rect x="14" y="44" width="172" height="90" rx="10" fill="url(#envB)"/>
+      <path d="M14 54l86 56 86-56v74a6 6 0 0 1-6 6H20a6 6 0 0 1-6-6z" fill="url(#envF)"/>
+      <path d="M14 134l70-52M186 134l-70-52" stroke="rgba(255,255,255,.18)" stroke-width="2"/>
+      <path class="env-flap" d="M14 54a10 10 0 0 1 10-10h152a10 10 0 0 1 10 10l-86 56z" fill="#7b5cbd" stroke="url(#envG)" stroke-width="2"/>
+      ${open ? '' : '<circle cx="100" cy="104" r="13" fill="url(#envG)"/><path d="M100 97l2 5 5 2-5 2-2 5-2-5-5-2 5-2z" fill="#7a5520"/>'}
+      <path d="M22 50h156" stroke="url(#envG)" stroke-width="1.5" opacity=".7"/></svg>`;
+  }
+  function letterCard(vk) {
+    const p = phaseOf(vk); const L = state.letter;
+    if (p === 'shaban') {
+      return `<article class="card letter-card">${L && L.savedAt
+        ? `<div class="letter-row"><div class="letter-env">${envelopeSVG(false)}</div><div><h3>رسالة إلى نفسي في رمضان</h3><p class="letter-phrase">«${C.letter.closed}»</p><button class="btn btn-soft btn-sm" data-act="letter-edit">تعديل الرسالة</button></div></div>`
+        : `<div class="letter-row"><div class="letter-env">${envelopeSVG(true)}</div><div><h3>رسالة إلى نفسي في رمضان</h3><p style="color:var(--ink-2)">اكتب لنفسك رسالة تفتحها أول رمضان: ماذا تتمنى، وماذا تعاهد نفسك عليه.</p><button class="btn btn-primary" data-act="letter-edit">اكتب رسالتك</button></div></div>`}
+        <p class="note">تُحفظ الرسالة على جهازك فقط، ويمكنك تعديلها طوال شعبان.</p></article>`;
+    }
+    if (p === 'ramadan' && L && L.savedAt) {
+      return `<article class="card letter-card ${L.openedAt ? '' : 'tap'}" ${L.openedAt ? '' : 'data-act="letter-open" role="button" tabindex="0"'}><div class="letter-row"><div class="letter-env">${envelopeSVG(!!L.openedAt, !L.openedAt)}</div><div>
+        <h3>${L.openedAt ? 'رسالتك إلى نفسك' : '💌 ' + C.letter.arrived}</h3>
+        <p style="color:var(--ink-2)">${L.openedAt ? 'كتبتها في شعبان لتقرأها في رمضان.' : 'اضغط الظرف لفتحه.'}</p>
+        ${L.openedAt ? '<button class="btn btn-primary btn-sm" data-act="letter-open">اقرأ رسالتك</button>' : ''}</div></div></article>`;
+    }
+    return '';
+  }
+  function openLetterEditor() {
+    const L = state.letter || {}; const A = L.answers || {};
+    openSheet(`<div class="sheet-head"><h2>💌 رسالة إلى نفسي في رمضان</h2><button class="close-x" data-act="close">×</button></div>
+      <p style="color:var(--ink-2)">أسئلة تساعدك على الكتابة، أجب عمّا شئت منها:</p>
+      ${C.letter.questions.map((q, i) => `<div class="field"><label for="lq${i}">${q}</label><textarea class="input" id="lq${i}" rows="2" maxlength="600">${esc(A[i] || '')}</textarea></div>`).join('')}
+      <div class="field"><label for="lfree">رسالتي إلى نفسي</label><textarea class="input" id="lfree" rows="5" maxlength="3000" placeholder="عزيزي أنا في رمضان...">${esc(L.text || '')}</textarea></div>
+      <button class="btn btn-primary btn-block" data-act="letter-save">احفظ رسالتي إلى رمضان</button>`);
+  }
+  function openLetter() {
+    const L = state.letter; if (!L) return;
+    if (!L.openedAt) { L.openedAt = Date.now(); save(); }
+    const A = L.answers || {};
+    const body = C.letter.questions.map((q, i) => A[i] ? `<div class="lt-q"><b>${q}</b><p>${esc(A[i]).replace(/\n/g, '<br>')}</p></div>` : '').join('') + (L.text ? `<div class="lt-free">${esc(L.text).replace(/\n/g, '<br>')}</div>` : '');
+    openSheet(`<div class="sheet-head"><h2>💌 رسالة من قلبك</h2><button class="close-x" data-act="close">×</button></div>
+      <div class="letter-stage">${envelopeSVG(false)}<div class="letter-paper"><div class="lt-head">كُتبت في ${L.savedAt ? new Date(L.savedAt).toLocaleDateString('ar-JO-u-nu-latn', { day: 'numeric', month: 'long', year: 'numeric' }) : 'شعبان'}</div>${body || '<p>…</p>'}<div class="lt-sign">— أنت، قبل رمضان 🌙</div></div></div>`);
+    requestAnimationFrame(() => { const st = $('.letter-stage'); if (st) setTimeout(() => st.classList.add('opening'), 60); });
+  }
+
+  /* ---------- دفتر الدعوات ---------- */
+  let bookCat = 'all';
+  function duaBookSection() {
+    const book = state.duaBook || []; const tk = todayKey();
+    const cats = [{ id: 'all', title: 'الكل' }].concat(C.duaBookCats);
+    const items = book.filter(d => bookCat === 'all' || d.cat === bookCat);
+    const catTitle = id => (C.duaBookCats.find(c => c.id === id) || {}).title || '';
+    return `<article class="card">${cornerOrn('tl')}<p style="color:var(--ink-2)">اكتب دعواتك الخاصة وصنّفها، وتنتقل معك تلقائيًا إلى رمضان.</p>
+      <div class="tabs" style="margin-top:8px">${cats.map(c => `<button class="chip ${bookCat === c.id ? 'on' : ''}" data-act="book-cat" data-arg="${c.id}">${c.title}${c.id !== 'all' ? ` <small>(${book.filter(d => d.cat === c.id).length})</small>` : ''}</button>`).join('')}</div>
+      <div style="margin-top:10px">${items.length ? items.map(d => { const prayed = !!(d.prayed || {})[tk]; return `<div class="dua-item book-item"><span class="tag-personal">دعاء شخصي · ${catTitle(d.cat)}</span><p class="book-text">${esc(d.text).replace(/\n/g, '<br>')}</p>
+        <div class="row" style="margin-top:8px"><button class="btn btn-sm ${prayed ? 'btn-primary' : 'btn-soft'}" data-act="book-pray" data-arg="${d.id}">${prayed ? '✓ دعوت بهذا الدعاء اليوم' : 'دعوت بهذا الدعاء اليوم'}</button><button class="btn btn-ghost btn-sm" data-act="book-edit" data-arg="${d.id}">تعديل</button></div>
+        <small style="color:var(--muted)">دعوت به ${Object.keys(d.prayed || {}).length} ${Object.keys(d.prayed || {}).length === 1 ? 'مرة' : 'مرات'}</small></div>`; }).join('') : '<div class="empty">لا دعوات في هذا التصنيف بعد.</div>'}</div>
+      <button class="btn btn-primary btn-block" style="margin-top:12px" data-act="book-new">＋ أضف دعوة</button></article>`;
+  }
+  function openBookForm(id) {
+    const d = id ? (state.duaBook || []).find(x => x.id === id) : { cat: bookCat === 'all' ? 'self' : bookCat, text: '' };
+    if (!d) return;
+    openSheet(`<div class="sheet-head"><h2>${id ? 'تعديل الدعوة' : 'دعوة جديدة'}</h2><button class="close-x" data-act="close">×</button></div>
+      <div class="field"><label for="bkCat">التصنيف</label><select id="bkCat">${C.duaBookCats.map(c => `<option value="${c.id}" ${d.cat === c.id ? 'selected' : ''}>${c.title}</option>`).join('')}</select></div>
+      <div class="field"><label for="bkText">نص الدعوة</label><textarea class="input" id="bkText" rows="5" maxlength="1500" placeholder="اللهم...">${esc(d.text)}</textarea></div>
+      <button class="btn btn-primary btn-block" data-act="book-save" data-arg="${id || ''}">حفظ الدعوة</button>
+      ${id ? `<button class="btn btn-ghost btn-block" style="margin-top:10px;color:#954634;border-color:#c99" data-act="book-del" data-arg="${id}">حذف الدعوة</button>` : ''}`);
+  }
+
+  /* ---------- أهدافي في رمضان ---------- */
+  function goalsCard() {
+    const g = state.ramadanGoals || [];
+    return `<article class="card">${cornerOrn('tl')}<h3>🎯 أهدافي في رمضان</h3>
+      ${g.length ? g.map(x => `<div class="habit"><button class="check ${x.done ? 'on' : ''}" data-act="goal-toggle" data-arg="${x.id}" aria-label="تحقق الهدف">${CHECK}</button><div class="info"><b>${esc(x.text)}</b>${x.done ? '<span>تحقق بفضل الله</span>' : ''}</div><button class="close-x goal-x" data-act="goal-del" data-arg="${x.id}" aria-label="حذف">×</button></div>`).join('') : '<p class="note">حدّد أهدافًا شخصية لرمضان: ختمة، أو صدقة يومية، أو صلة رحم...</p>'}
+      <div class="row" style="margin-top:10px;flex-wrap:nowrap"><input class="input" id="goalIn" maxlength="120" placeholder="هدف جديد"><button class="btn btn-primary btn-sm" data-act="goal-add" style="flex:none">إضافة</button></div></article>`;
+  }
+
+  /* ---------- وضع المعاينة ---------- */
+  function demoState(p, b) {
+    const s = defaultState(); s.settings = Object.assign({}, state.settings); s.reminders = []; s.seen = { [p + '-' + (b.year || '')]: 1 };
+    const t0 = p === 'rajab' ? addDays(b.rajab[0], 9) : p === 'shaban' ? addDays(b.shaban[0], 12) : addDays(b.ramadan[0], 21);
+    s.habits = [{ id: 'dh1', name: 'قراءة سورة يس', desc: '', icon: '📖', type: 'check', target: 1, freq: 'daily', days: [], reminderOn: false, reminder: '20:00', duaId: '', created: b.rajab[0] }];
+    for (let i = 1; i <= 8; i++) { const k = addDays(t0, -i); s.days[k] = { dhikr: { istighfar: 100, salawat: 60 + i * 5, hawqala: 33 }, fast: i % 4 === 0, ghirsa: { id: C.ghiras[i].id, done: i % 2 === 0, skipped: [] }, habits: { dh1: 1 } }; if (i % 2) s.qiyam[k] = { rakaat: 4 }; }
+    for (let j = 1; j <= (p === 'rajab' ? 8 : 24); j++) s.juz[j] = { done: true, date: addDays(t0, -1), pct: 100 };
+    s.duaBook = [{ id: 'db1', cat: 'parents', text: 'اللهم احفظ والديّ وبارك في أعمارهما.', prayed: { [addDays(t0, -1)]: 1 } }, { id: 'db2', cat: 'sick', text: 'اللهم اشفِ كل مريض شفاءً لا يغادر سقمًا.', prayed: {} }];
+    if (p !== 'rajab') s.khatmas = [{ id: 'dk1', phase: p, year: b.year, title: p === 'shaban' ? 'ختمة شعبان' : 'ختمة رمضان', start: p === 'shaban' ? b.shaban[0] : b.ramadan[0], len: p === 'shaban' ? b.shaban[2] : b.ramadan[2], juz: { 1: { done: true, date: t0 }, 2: { done: true, date: t0 } } }];
+    if (p === 'ramadan') { s.letter = { answers: { 0: 'أن أكون أكثر صبرًا ورحمة بمن حولي.', 3: 'اللهم بلّغنا ليلة القدر، واغفر لوالديّ.' }, text: 'تذكّر أن القليل الدائم خير من الكثير المنقطع، فلا تقسُ على نفسك.', savedAt: Date.now() - 864e5 * 30, notified: 1 }; s.ramadanGoals = [{ id: 'g1', text: 'ختمة كاملة', done: false }, { id: 'g2', text: 'صدقة يومية ولو قليلة', done: true }]; for (let i = 1; i <= 6; i++) { const k = addDays(t0, -i); s.days[k] = Object.assign(s.days[k] || {}, { rfast: i === 3 ? 'sick' : 'done' }); s.taraweeh = s.taraweeh || {}; s.taraweeh[addDays(k, -1)] = { rakaat: 8 }; } }
+    if (p === 'shaban') { s.letter = null; s.ramadanGoals = [{ id: 'g1', text: 'ختمة كاملة', done: false }]; for (let i = 1; i <= 5; i++) { const k = addDays(t0, -i); s.days[k] = Object.assign(s.days[k] || {}, { step: { i: i, done: i % 2 === 1 } }); } }
+    return { s, t0 };
+  }
+  function startPreview(p, what) {
+    if (!preview) { const b = seasonBounds(); preview = { real: state, bounds: b, rajab: rajabInfo() }; }
+    const { s, t0 } = demoState(p, preview.bounds);
+    preview.phase = p; state = s; fakeToday = t0; viewKey = t0; tab = 'today'; rajabCache = null;
+    closeSheetSilently(); render(); window.scrollTo({ top: 0 });
+    if (what === 'transition') showTransition(p, false);
+    if (what === 'letter') { state.letter.openedAt = null; render(); setTimeout(openLetter, 300); }
+  }
+  function exitPreview() {
+    if (!preview) return; state = preview.real; preview = null; fakeToday = null; rajabCache = null; viewKey = todayKey(); tab = 'settings';
+    const ov = $('#transition'); if (ov) { ov.remove(); overlayOpen = false; document.body.style.overflow = ''; }
+    closeSheetSilently(); render(); toast('خرجت من وضع المعاينة — بياناتك كما هي');
+  }
+
+  /* ---------- بطاقات الصفحة الرئيسية الموسمية ---------- */
+  function stepCard(vk) {
+    const st = getStep(vk); const text = C.steps[st.i];
+    return `<article class="card step-card ${st.done ? 'done' : ''}">${cornerOrn('tl')}<div class="ghirsa-kicker">👣 خطوة نحو رمضان</div>
+      <p class="step-text">${text}</p>
+      <div class="row" style="margin-top:10px">${st.done ? `<span class="done-pill">✓ أتممت خطوة اليوم</span><button class="btn btn-soft btn-sm" data-act="step-undo">تراجع</button>` : `<button class="btn btn-primary" data-act="step-done">أتممت خطوة اليوم</button>`}</div></article>`;
+  }
+  function shabanFastCard(vk) {
+    const b = seasonBounds(); const sb = b.shaban; const tk = todayKey(); const d = getDay(vk);
+    const ramStart = b.ramadan[0]; const near = diff(ramStart, vk) <= 2 && diff(ramStart, vk) >= 1;
+    let cal = ['أحد', 'اثنين', 'ثلاثاء', 'أربعاء', 'خميس', 'جمعة', 'سبت'].map(w => `<div class="wd">${w}</div>`).join('');
+    for (let i = 0; i < wday(sb[0]); i++) cal += '<div class="cal-day empty"></div>';
+    let count = 0;
+    for (let i = 0; i < sb[2]; i++) { const k = addDays(sb[0], i); const f = !!getDay(k).fast; if (f) count++; const mt = [1, 4].includes(wday(k)); const fut = k > tk;
+      cal += `<button class="cal-day ${f ? 'fasted' : ''} ${mt ? 'mt' : ''} ${k === tk ? 'today' : ''} ${fut ? 'future' : ''}" ${fut ? 'disabled' : ''} data-act="fast-day" data-arg="${k}" aria-label="${dayName(k)} ${i + 1} شعبان">${i + 1}<small>${f ? '☀️' : ''}</small></button>`; }
+    const isMT = [1, 4].includes(wday(vk));
+    return `<article class="card">${cornerOrn('tl')}<h3>☀️ الصيام في شعبان</h3>
+      <div class="row"><span class="fast-day">صمت ${count} ${count === 1 ? 'يومًا' : (count === 2 ? 'يومين' : (count > 2 && count < 11 ? 'أيام' : 'يومًا'))} من شعبان</span>${isMT ? `<span class="fast-day">${dayName(vk)} — صيام نافلة لمن استطاع</span>` : ''}</div>
+      <div class="row" style="margin-top:10px">${d.fast ? `<span class="done-pill">✓ تم الصيام — تقبّل الله</span><button class="btn btn-soft btn-sm" data-act="fast">تراجع</button>` : `<button class="btn btn-primary" data-act="fast">تسجيل صيام هذا اليوم</button>`}</div>
+      ${near ? `<div class="callout" style="margin-top:10px">${C.shaban.nearNote}</div>${textBlock('من هَدْي النبي ﷺ', '✦', C.shaban.nearRamadan, true)}` : ''}
+      <div class="cal mini-cal" style="margin-top:12px">${cal}</div>
+      <div class="legend"><span><i style="background:var(--emerald)"></i>يوم صمته</span><span><i style="background:#fff;border:2px solid var(--gold)"></i>اثنين/خميس</span></div>
+      ${textBlock('من هَدْي النبي ﷺ', '✦', C.shaban.fastHadith, true)}${textBlock('دعاء', '🤲', C.fasting.dua)}
+      <p class="note">اضغط أي يوم مضى في التقويم لتسجيل صيامه أو إلغائه.</p></article>`;
+  }
+  function ramadanFastCard(vk) {
+    const d = getDay(vk); const st = d.rfast; const pd = phaseDay(vk);
+    const ex = { sick: 'مرض', travel: 'سفر', excuse: 'عذر شرعي' };
+    let body;
+    if (st === 'done') body = `<span class="done-pill">✓ صمت اليوم — تقبّل الله صيامك</span><button class="btn btn-soft btn-sm" data-act="rfast" data-arg="">تراجع</button>`;
+    else if (ex[st]) body = `<span class="done-pill" style="background:rgba(200,155,60,.14);color:var(--gold-d)">سُجّل: ${ex[st]}</span><button class="btn btn-soft btn-sm" data-act="rfast" data-arg="">تغيير</button>`;
+    else body = `<button class="btn btn-primary" data-act="rfast" data-arg="done">صمت اليوم</button><button class="btn btn-ghost" data-act="rfast-ex">لديّ عذر</button>`;
+    return `<article class="card ramadan-fast">${cornerOrn('tl')}<h3>🌙 صيام رمضان · اليوم ${pd.n}</h3>
+      <div class="row" style="margin-top:8px">${body}</div>
+      <div id="rfastEx" class="row" style="margin-top:8px" hidden>${Object.entries(ex).map(([k, v]) => `<button class="chip" data-act="rfast" data-arg="${k}">${v}</button>`).join('')}</div>
+      ${ex[st] ? `<div class="callout info" style="margin-top:10px">لا حرج عليك، فالله رخّص لأصحاب الأعذار. ويبقى لك الذكر والدعاء والصدقة وسائر الطاعات.</div>${st === 'sick' || st === 'travel' ? textBlock('من هَدْي النبي ﷺ', '✦', C.ramadan2.excuseHadith, true) : ''}` : textBlock('من هَدْي النبي ﷺ', '✦', C.ramadan2.fastHadith, true)}</article>`;
+  }
+  let taraPick = 0;
+  function taraweehCard(vk) {
+    const nk = nightKeyFor(vk); const t = (state.taraweeh || {})[nk]; const sel = t ? t.rakaat : (taraPick || 0);
+    const opts = [2, 4, 8, 10, 20];
+    return `<article class="card night tara">${'<svg class="moon-art" viewBox="0 0 70 70" aria-hidden="true"><path d="M44 8a26 26 0 1 0 14 46 22 22 0 1 1-14-46z" fill="#f1d58c"/></svg>'}
+      <h3 style="font-size:1.3rem">صلاة التراويح</h3>
+      <span class="night-date">ليلة ${dayName(addDays(nk, 1))} · مساء ${gregStr(nk, true)}</span>
+      <div class="row">${opts.map(n => `<button class="chip ${sel === n ? 'on' : ''}" data-act="tara-pick" data-arg="${n}">${n === 2 ? 'ركعتان' : n + ' ركعات'}</button>`).join('')}
+        <input class="input" style="width:100px;min-height:42px" type="number" min="1" max="40" inputmode="numeric" placeholder="عدد آخر" id="taraOther" value="${sel && !opts.includes(sel) ? sel : ''}"></div>
+      <div class="row" style="margin-top:12px">${t ? `<span class="done-pill" style="background:rgba(241,213,140,.2);color:#f4e3b2">✓ ${t.rakaat} ركعات — تقبّل الله</span><button class="btn btn-sm" style="background:rgba(255,255,255,.12);color:#fff" data-act="tara-save">تحديث</button><button class="btn btn-sm" style="background:transparent;color:#cdd6e6;border:1px solid rgba(255,255,255,.2)" data-act="tara-clear">إلغاء</button>` : `<button class="btn btn-gold btn-block" data-act="tara-save">أتممت صلاة التراويح</button>`}</div>
+      ${textBlock('من هَدْي النبي ﷺ', '✦', C.ramadan2.taraweehHadith)}
+      <p class="note">التراويح من قيام الليل: إن كانت صلاتك الليلة هي التراويح نفسها فسجّلها هنا فقط، وسجّل في «خلوة مع الله» ما صليته زيادة عليها، حتى لا تُحتسب الركعات مرتين.</p></article>`;
+  }
+  function lastTenCard(vk) {
+    const b = seasonBounds().ramadan; const tk = todayKey();
+    let nights = '';
+    for (let n = 21; n <= b[2]; n++) { const nk = addDays(b[0], n - 2); const has = (state.qiyam[nk] && state.qiyam[nk].rakaat) || ((state.taraweeh || {})[nk]); const fut = nk > tk;
+      nights += `<div class="ten-night ${n % 2 ? 'odd' : ''} ${has ? 'has' : ''} ${fut ? 'fut' : ''}"><b>${n}</b><small>${has ? '✓' : (n % 2 ? 'وتر' : '')}</small></div>`; }
+    return `<article class="card last-ten">${cornerOrn('tl')}${cornerOrn('br')}<h3>✨ العشر الأواخر</h3>
+      <div class="ten-row">${nights}</div>
+      <p class="note">✓ ليلة سجّلت فيها قيامًا أو تراويح · الليالي الوترية مميّزة</p>
+      ${textBlock('من هَدْي النبي ﷺ', '✦', C.ramadan2.lastTen, true)}${textBlock('من هَدْي النبي ﷺ', '✦', C.ramadan2.qadr, true)}${textBlock('دعاء', '🤲', C.ramadan2.qadrDua)}</article>`;
+  }
+  function bookLinkCard() {
+    const n = (state.duaBook || []).length; const tk = todayKey(); const today = (state.duaBook || []).filter(d => (d.prayed || {})[tk]).length;
+    return `<article class="card tap book-link" data-act="goto-book" role="button" tabindex="0">${cornerOrn('tl')}<div class="row" style="flex-wrap:nowrap"><div style="width:64px;flex:none">${art('hands')}</div><div>
+      <h3>دعوات أحملها إلى رمضان</h3><p style="color:var(--ink-2)">${n ? `${n} ${n === 1 ? 'دعوة' : (n === 2 ? 'دعوتان' : (n < 11 ? 'دعوات' : 'دعوة'))} في دفترك · دعوت اليوم بـ ${today}` : 'دفترك الشخصي لدعواتك الخاصة — ابدأ بكتابة أول دعوة.'}</p></div></div></article>`;
+  }
+  function heroArtFor(p) {
+    if (p === 'rajab') return heroArt();
+    if (p === 'shaban') return `<svg class="hero-art" viewBox="0 0 150 170" aria-hidden="true"><defs><linearGradient id="hsG" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fbe7a8"/><stop offset="1" stop-color="#c89b3c"/></linearGradient></defs>
+      <path d="M118 10a26 26 0 1 0 14 46 22 22 0 1 1-14-46z" fill="url(#hsG)" opacity=".95"/>
+      ${[[40, 0], [62, .7], [84, 1.4], [52, 2.1]].map(([x, dl]) => `<path class="drop" style="animation-delay:${dl}s" d="M${x} 20c-4 7-7 10-7 13a7 7 0 0 0 14 0c0-3-3-6-7-13z" fill="#cfe0ff" opacity=".9"/>`).join('')}
+      <path d="M10 160C40 130 70 118 110 112" stroke="#d9c7a0" stroke-width="3" fill="none" stroke-linecap="round"/>
+      ${[[30, 142, 60], [52, 128, -30], [76, 120, 70], [98, 114, -20]].map(([x, y, r]) => `<path d="M0 0C6-4 9-11 0-20C-9-11-6-4 0 0z" transform="translate(${x} ${y}) rotate(${r})" fill="#b9dc8f"/>`).join('')}
+      ${[[42, 132], [66, 120], [92, 112]].map(([x, y]) => `<g transform="translate(${x} ${y - 6})"><ellipse rx="5" ry="7" fill="#b79be6"/><ellipse rx="2.5" ry="4.5" cy="-1" fill="#e6dcfa"/></g>`).join('')}</svg>`;
+    return `<svg class="hero-art" viewBox="0 0 150 170" aria-hidden="true"><defs><linearGradient id="hrG" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fff1bf"/><stop offset="1" stop-color="#c89b3c"/></linearGradient><radialGradient id="hrL" cx=".5" cy=".5" r=".5"><stop offset="0" stop-color="#fff2b8"/><stop offset="1" stop-color="#ffd76a" stop-opacity="0"/></radialGradient></defs>
+      <path d="M118 8a28 28 0 1 0 15 50 24 24 0 1 1-15-50z" fill="url(#hrG)"/>
+      ${[[40, 0, 1], [82, -2, .75]].map(([x, dl, sc]) => `<g class="sway" style="transform-origin:${x}px 0;animation-delay:${dl}s"><path d="M${x} 0v${36 * sc}" stroke="#f1d58c" stroke-width="1.4"/><circle cx="${x}" cy="${70 * sc}" r="${34 * sc}" fill="url(#hrL)" class="sh-pulse"/><g transform="translate(${x} ${36 * sc}) scale(${sc})"><path d="M-10 4h20l-4-6h-12z" fill="url(#hrG)"/><path d="M-13 8h26c4 10 4 34 0 44h-26c-4-10-4-34 0-44z" fill="rgba(255,236,170,.3)" stroke="url(#hrG)" stroke-width="2.4"/><path d="M-16 52h32l-4 7h-24z" fill="url(#hrG)"/></g></g>`).join('')}
+      ${[[22, 150, '#f6c9d0'], [48, 158, '#fff3d6'], [74, 152, '#cfdcff']].map(([x, y, c]) => `<g transform="translate(${x} ${y})">${[0, 72, 144, 216, 288].map(t => `<ellipse cy="-6" rx="4.5" ry="7" fill="${c}" transform="rotate(${t})"/>`).join('')}<circle r="3.5" fill="#e0a93a"/></g>`).join('')}</svg>`;
+  }
+  function previewBanner() {
+    if (!preview) return '';
+    const names = { rajab: 'رجب', shaban: 'شعبان', ramadan: 'رمضان' };
+    return `<div class="preview-bar"><span>👁️ وضع المعاينة: ${names[preview.phase]} — بيانات تجريبية لا تؤثر على إنجازاتك</span><button class="btn btn-sm btn-gold" data-act="prev-exit">خروج</button></div>`;
+  }
+
 
   /* ================= العرض ================= */
   let tab = 'today', viewKey = todayKey(), lastTab = null;
@@ -423,8 +744,10 @@
     rajabCache = null;
     const views = { today: renderToday, quran: renderQuran, ghiras: renderGhiras, summary: renderSummary, settings: renderSettings };
     const app = $('#app');
-    app.innerHTML = `<div class="${lastTab !== tab ? 'view' : ''}">${views[tab]()}</div>`;
+    applyTheme();
+    app.innerHTML = `${previewBanner()}<div class="${lastTab !== tab ? 'view' : ''}">${views[tab]()}</div>`;
     lastTab = tab; renderNav();
+    if (!preview) setTimeout(checkTransition, 50);
   }
   const secTitle = (t, small) => `<div class="section-title"><h2>${t}</h2><span class="orn"></span>${small ? `<small>${small}</small>` : ''}</div>`;
 
@@ -434,8 +757,11 @@
     let s1, s2, s3;
     if (rd.inRajab) { s1 = [rd.n, 'اليوم من رجب']; s2 = [r.L - rd.n, 'يومًا متبقية من الشهر']; }
     else if (rd.before) { s1 = [-rd.n + 1, 'يومًا حتى بداية رجب']; s2 = [r.L, 'عدد أيام رجب المعتمد']; }
-    else { const ri = ramadanInfo(); s1 = [rd.n - r.L, 'من شعبان (موعد التعويض)']; s2 = [ri ? Math.max(0, diff(ri.start, viewKey)) : '—', 'يومًا تقريبًا إلى رمضان']; }
-    const hero = `<section class="hero">${heroArt()}<div class="hero-content">
+    else { const pd = phaseDay(viewKey); const SB = seasonBounds();
+      if (pd.p === 'ramadan') { s1 = [pd.n, 'اليوم من رمضان']; s2 = [Math.max(0, pd.len - pd.n), 'يومًا متبقية تقريبًا']; }
+      else { s1 = [pd.n, 'اليوم من شعبان']; s2 = [Math.max(0, diff(SB.ramadan[0], viewKey)), 'يومًا إلى رمضان (تقديري)']; } }
+    const vp = phaseOf(viewKey); const vpd = phaseDay(viewKey);
+    const hero = `<section class="hero">${heroArtFor(vp)}<div class="hero-content">
         <div class="dayname">${dayName(viewKey)}</div>
         <div class="hijri">${hijriStr(viewKey)}</div>
         <div class="greg">${gregStr(viewKey)}</div></div>
@@ -473,10 +799,13 @@
       <p class="note" style="text-align:center">${C.dhikrNote}</p>`;
 
     // القرآن المختصر
-    const plan = planFor(rd.n, r.L); const js = juzStats();
-    const quranMini = `<article class="card tap" data-act="tab" data-arg="quran"><div class="quran-today">
+    const plan = planFor(rd.n, r.L); const js = juzStats(); const akm = vp !== 'rajab' ? activeKhatma() : null;
+    const quranMini = akm ? (() => { const ks = khatmaStats(akm); const kp = juzForDay(diff(viewKey, akm.start) + 1, akm.len); return `<article class="card tap" data-act="tab" data-arg="quran"><div class="quran-today">
+      <div class="juz-badge">${kp.length ? `<div><small>الجزء</small><b>${kp.length > 2 ? kp[0] + '–' + kp[kp.length - 1] : kp.join('+')}</b></div>` : '<div><small>الختمة</small><b>📖</b></div>'}</div>
+      <div style="flex:1"><h3>${esc(akm.title)}</h3><p style="color:var(--ink-2)">${kp.length && kp.every(j => (akm.juz[j] || {}).done) ? 'أتممت ورد هذا اليوم ✓' : 'ورد هذا اليوم بانتظارك'}${js.missed ? ` · ${js.missed} من ختمة رجب للتعويض` : ''}</p>
+      <div class="progress" style="margin-top:8px"><i style="width:${ks.pct}%"></i></div><small style="color:var(--muted)">${ks.done} من 30 جزءًا · ${ks.pct}%</small></div></div></article>`; })() : `<article class="card tap" data-act="tab" data-arg="quran"><div class="quran-today">
       <div class="juz-badge">${plan.length ? `<div><small>الجزء</small><b>${plan.join('+')}</b></div>` : '<div><small>الختمة</small><b>📖</b></div>'}</div>
-      <div style="flex:1"><h3>رحلتي مع القرآن</h3><p style="color:var(--ink-2)">${plan.length ? (plan.every(j => juzStatus(j) === 'done') ? 'أتممت ورد هذا اليوم ✓' : 'ورد هذا اليوم بانتظارك') : (rd.before ? 'تبدأ خطة الختمة مع أول أيام رجب' : 'موسم التعويض في شعبان')}</p>
+      <div style="flex:1"><h3>رحلتي مع القرآن</h3><p style="color:var(--ink-2)">${plan.length ? (plan.every(j => juzStatus(j) === 'done') ? 'أتممت ورد هذا اليوم ✓' : 'ورد هذا اليوم بانتظارك') : (rd.before ? 'تبدأ خطة الختمة مع أول أيام رجب' : (js.missed ? 'لنُكمل ما بدأناه: ' + js.missed + ' أجزاء للتعويض، ويمكنك بدء ختمة جديدة' : 'ابدأ ختمة جديدة من صفحة القرآن'))}</p>
       <div class="progress" style="margin-top:8px"><i style="width:${js.pct}%"></i></div><small style="color:var(--muted)">${js.done} من 30 جزءًا · ${js.pct}%</small></div></div></article>`;
 
     // قيام الليل
@@ -488,12 +817,13 @@
         <input class="input" style="width:110px;min-height:42px" type="number" min="1" max="40" inputmode="numeric" placeholder="عدد آخر" id="qiyamOther" value="${sel && ![2, 4, 6, 8].includes(sel) ? sel : ''}"></div>
       <div class="row" style="margin-top:12px">${q ? `<span class="done-pill" style="background:rgba(241,213,140,.2);color:#f4e3b2">✓ سُجّل ${q.rakaat} ركعات — تقبّل الله</span><button class="btn btn-sm" style="background:rgba(255,255,255,.12);color:#fff" data-act="qiyam-save">تحديث</button><button class="btn btn-sm" style="background:transparent;color:#cdd6e6;border:1px solid rgba(255,255,255,.2)" data-act="qiyam-clear">إلغاء</button>` : `<button class="btn btn-gold btn-block" data-act="qiyam-save">أتممت قيام الليل</button>`}</div>
       ${textBlock('من هَدْي النبي ﷺ', '✦', C.qiyam.hadith)}${textBlock('دعاء', '🤲', C.qiyam.dua)}
+      ${vp === 'ramadan' ? '<p class="note">في رمضان: سجّل هنا ما صليته من قيام زيادة على التراويح فقط، حتى لا تُحتسب الصلاة نفسها مرتين.</p>' : ''}
       <p class="note">يُسجَّل القيام مرة واحدة لكل ليلة؛ وما بعد منتصف الليل وقبل الساعة ${state.settings.nightEndHour}:00 صباحًا يُحسب لليلة نفسها.</p></article>`;
 
     // الصيام
     const wdv = wday(viewKey); const isMT = wdv === 1 || wdv === 4; const fasted = !!d.fast;
     const upcoming = []; for (let i = 1; upcoming.length < 4 && i < 20; i++) { const k = addDays(tk, i); if ([1, 4].includes(wday(k))) upcoming.push(k); }
-    const fasting = `<article class="card">${cornerOrn('tl')}<h3>☀️ صيام الاثنين والخميس</h3>
+    const fasting = vp === 'shaban' ? shabanFastCard(viewKey) : vp === 'ramadan' ? ramadanFastCard(viewKey) : `<article class="card">${cornerOrn('tl')}<h3>☀️ صيام الاثنين والخميس</h3>
       ${isMT ? `<span class="fast-day">${dayName(viewKey)} — يوم صيام نافلة لمن استطاع</span>` : `<p style="color:var(--ink-2)">هذا اليوم ليس اثنين أو خميس، ويمكنك تسجيل صيام أي يوم آخر.</p>`}
       <div class="row" style="margin-top:10px">${fasted ? `<span class="done-pill">✓ تم الصيام — تقبّل الله</span><button class="btn btn-soft btn-sm" data-act="fast">تراجع</button>` : `<button class="btn btn-primary" data-act="fast">${isMT ? 'تم الصيام' : 'تسجيل صيام هذا اليوم'}</button>`}</div>
       <div class="upcoming-days">${upcoming.map(k => `<span>${dayName(k)} ${gregStr(k, true)} · ${hijriStr(k, true)}</span>`).join('')}</div>
@@ -506,11 +836,16 @@
     const duaCard = `<article class="card tap" data-act="goto-duas" style="background:linear-gradient(160deg,#fffaf0,#eef4e6)">${cornerOrn('tl')}<div class="row" style="flex-wrap:nowrap"><div style="width:70px;flex:none">${art('hands')}</div><div><h3>من القلب إلى السماء</h3><p style="color:var(--ink-2)">أدعية مأثورة من القرآن والسنة، مصنّفة مع إمكانية حفظ المفضّلة.</p></div></div></article>`;
 
     const pts = gardenPoints();
-    const garden = `<div class="garden-wrap">${gardenSVG(pts)}<div class="garden-caption">🌿 تنمو حديقتك مع كل عمل تسجّله، ولا تذبل أبدًا. هي تمثيل بصري لما سجّلته فقط، وليست مقياسًا للأجر أو القبول.</div></div>`;
+    const garden = `<div class="garden-wrap">${gardenSVG(pts)}<div class="garden-caption">${gardenCaption()}</div></div>`;
+    const letter = letterCard(viewKey);
+    const seasonal = vp === 'shaban' || vp === 'ramadan';
+    const lastTen = vp === 'ramadan' && vpd.n >= 21 ? `${secTitle('العشر الأواخر')}${lastTenCard(viewKey)}` : '';
 
-    return `${hero}${shawq}${secTitle('غَرْسَةُ اليوم')}${ghirsa}
-      <div class="home-grid"><div>${secTitle('غِراس الذكر اليومي', 'اضغط البطاقة لفتح العداد')}${dh}${secTitle('رحلتي مع القرآن')}${quranMini}${secTitle('غِراسي الخاصة')}${habits}</div>
-      <div>${secTitle('رسالة إلى قلبك')}${msg}${secTitle('قيام الليل')}${qiyam}${secTitle('الصيام')}${fasting}${secTitle('الدعاء')}${duaCard}${secTitle('حديقة غِراسي')}${garden}</div></div>`;
+    return `${hero}${shawq}${lastTen}${secTitle('غَرْسَةُ اليوم')}${ghirsa}
+      ${vp === 'shaban' ? secTitle('خطوة نحو رمضان') + stepCard(viewKey) : ''}
+      ${letter ? secTitle('رسالة إلى نفسي في رمضان') + letter : ''}
+      <div class="home-grid"><div>${secTitle('غِراس الذكر اليومي', 'اضغط البطاقة لفتح العداد')}${dh}${secTitle('رحلتي مع القرآن')}${quranMini}${secTitle('غِراسي الخاصة')}${habits}${seasonal ? secTitle('أهدافي في رمضان') + goalsCard() : ''}</div>
+      <div>${secTitle('رسالة إلى قلبك')}${msg}${vp === 'ramadan' ? secTitle('صيام رمضان') + fasting + secTitle('صلاة التراويح') + taraweehCard(viewKey) : ''}${secTitle('قيام الليل')}${qiyam}${vp !== 'ramadan' ? secTitle('الصيام') + fasting : ''}${secTitle('الدعاء')}${duaCard}${seasonal || (state.duaBook || []).length ? bookLinkCard() : ''}${secTitle('حديقة غِراسي')}${garden}</div></div>`;
   }
   let qiyamPick = 0;
 
@@ -579,7 +914,7 @@
     const mk = makeupList();
     const grid = Array.from({ length: 30 }, (_, i) => { const j = i + 1; const st = juzStatus(j); const rec = state.juz[j] || {}; const pd = plannedDay(j, r.L);
       return `<button class="juz-cell ${st} ${plan.includes(j) ? 'today' : ''}" style="--p:${rec.pct || 0}%" data-act="juz-open" data-arg="${j}" aria-label="الجزء ${j}">${j}<small>${st === 'done' ? '✓' : pd + ' رجب'}</small></button>`; }).join('');
-    return `${secTitle('رحلتي مع القرآن')}
+    return `${khatmasSection()}${secTitle(curPhase() === 'rajab' ? 'رحلتي مع القرآن' : 'ختمة رجب — لنُكمل ما بدأناه')}
       <article class="card">${cornerOrn('tl')}${textBlock('من هَدْي النبي ﷺ', '✦', C.quran.hadith, true)}${textBlock('دعاء', '🤲', C.quran.dua)}</article>
       <article class="card" style="margin-top:14px"><h3>تقدّم الختمة</h3><div class="progress"><i style="width:${js.pct}%"></i></div>
         <div class="stat-row"><div class="mini-stat"><b>${js.done}</b><span>مكتملة</span></div><div class="mini-stat"><b>${js.remaining}</b><span>متبقية</span></div><div class="mini-stat"><b>${js.missed}</b><span>مؤجّلة</span></div></div>
@@ -587,10 +922,31 @@
       <article class="card" style="margin-top:14px"><h3>ورد اليوم ${rd.inRajab ? `· ${rd.n} رجب` : ''}</h3>${todayPart}
         ${nxt ? `<button class="btn btn-gold btn-block" style="margin-top:14px" data-act="juz-extra">أتممت جزءًا إضافيًا (الجزء ${nxt})</button>` : '<div class="congrats" style="margin-top:12px">ما شاء الله، اكتملت الختمة — تقبّل الله منك وزادك من فضله</div>'}</article>
       ${secTitle('قائمة التعويض', 'تُجدول في شعبان')}
-      <article class="card">${mk.length ? mk.map(x => `<div class="makeup-item"><div class="num">${x.j}</div><div class="meta"><b>الجزء ${x.j}${x.pct ? ` · أنجزت ${x.pct}%` : ''}</b>مجدول: ${hijriStr(x.date, true)} (${gregStr(x.date, true)}) — ويمكنك تعويضه قبل انتهاء رجب</div><button class="btn btn-primary btn-sm" data-act="juz-done" data-arg="${x.j}">عوّضته</button></div>`).join('') : '<div class="empty">لا توجد أجزاء مؤجّلة 🌿</div>'}</article>
+      <article class="card">${mk.length ? mk.map(x => `<div class="makeup-item"><div class="num">${x.j}</div><div class="meta"><b>الجزء ${x.j}${x.pct ? ` · أنجزت ${x.pct}%` : ''}</b>${curPhase() === 'rajab' ? `مجدول: ${hijriStr(x.date, true)} (${gregStr(x.date, true)}) — ويمكنك تعويضه قبل انتهاء رجب` : curPhase() === 'shaban' ? `مجدول: ${hijriStr(x.date, true)} (${gregStr(x.date, true)}) — ويمكنك تعويضه في أي يوم` : 'من ختمة رجب — يمكنك إكماله متى شئت'}</div><button class="btn btn-primary btn-sm" data-act="juz-done" data-arg="${x.j}">عوّضته</button></div>`).join('') : '<div class="empty">لا توجد أجزاء مؤجّلة 🌿</div>'}</article>
       ${secTitle('جدول الأجزاء', 'اضغط أي جزء')}
       <article class="card"><div class="juz-grid">${grid}</div>
         <div class="legend"><span><i style="background:var(--emerald)"></i>مكتمل</span><span><i style="background:#fbf0dc;border:1px solid var(--gold)"></i>مؤجّل</span><span><i style="background:#fff;border:1px solid var(--line)"></i>قادم</span><span><i style="outline:2px solid var(--gold);background:#fff"></i>جزء اليوم</span></div></article>`;
+  }
+  function khatmasSection() {
+    const p = curPhase(); if (p === 'rajab' && !(state.khatmas || []).length) return '';
+    const tk = todayKey(); const y = seasonBounds().year; const js = juzStats();
+    const cards = (state.khatmas || []).slice().reverse().map(km => {
+      const ks = khatmaStats(km); const n = diff(tk, km.start) + 1; const plan = juzForDay(n, km.len);
+      const nxt = (() => { for (let j = 1; j <= 30; j++) if (!(km.juz[j] || {}).done) return j; return null; })();
+      return `<article class="card khatma">${cornerOrn('tl')}<h3>📗 ${esc(km.title)}</h3>
+        <div class="progress"><i style="width:${ks.pct}%"></i></div>
+        <div class="stat-row"><div class="mini-stat"><b>${ks.done}</b><span>مكتملة</span></div><div class="mini-stat"><b>${ks.remaining}</b><span>متبقية</span></div><div class="mini-stat"><b>${ks.pct}%</b><span>من الختمة</span></div></div>
+        ${plan.length ? `<p style="margin-top:10px"><b>ورد اليوم:</b> ${plan.map(j => `<button class="chip ${(km.juz[j] || {}).done ? 'on' : ''}" data-act="kj-toggle" data-arg="${km.id}|${j}">الجزء ${j}${(km.juz[j] || {}).done ? ' ✓' : ''}</button>`).join(' ')}</p>` : ''}
+        ${nxt ? `<button class="btn btn-gold btn-block" style="margin-top:10px" data-act="kj-toggle" data-arg="${km.id}|${nxt}">أتممت الجزء ${nxt}</button>` : '<div class="congrats" style="margin-top:10px">ما شاء الله، اكتملت الختمة — تقبّل الله منك</div>'}
+        <div class="juz-grid" style="margin-top:12px">${Array.from({ length: 30 }, (_, i) => { const j = i + 1; const r = km.juz[j] || {}; return `<button class="juz-cell ${r.done ? 'done' : ''} ${plan.includes(j) ? 'today' : ''}" data-act="kj-toggle" data-arg="${km.id}|${j}" aria-label="الجزء ${j}">${j}<small>${r.done ? '✓' : ''}</small></button>`; }).join('')}</div>
+        <p class="note">سجلّ مستقل لهذه الختمة؛ كل جزء يُحتسب فيها مرة واحدة. اضغط الجزء لتسجيله أو إلغائه.</p></article>`; }).join('');
+    const can = (p === 'shaban' || p === 'ramadan');
+    const has = (state.khatmas || []).some(k => k.phase === p && k.year === y && khatmaStats(k).done < 30);
+    return `${secTitle(p === 'rajab' ? 'ختمات أخرى' : 'ختماتي في ' + (p === 'shaban' ? 'شعبان' : 'رمضان'))}
+      ${can ? `<article class="card">${cornerOrn('tl')}<p>${js.missed ? `<b>لنُكمل ما بدأناه:</b> بقي من ختمة رجب ${js.missed} ${js.missed < 11 && js.missed > 2 ? 'أجزاء' : 'جزءًا'} في قائمة التعويض أدناه، ويمكنك إكمالها بالتوازي مع ختمة جديدة.` : 'يمكنك بدء ختمة جديدة بسجلّ مستقل، بالتوازي مع ختمة رجب.'}</p>
+        ${has ? '' : `<button class="btn btn-primary btn-block" style="margin-top:10px" data-act="khatma-start">ابدأ ${p === 'shaban' ? 'ختمة شعبان' : 'ختمة رمضان'}</button>`}
+        ${has ? `<button class="btn btn-ghost btn-block" style="margin-top:10px" data-act="khatma-start">ابدأ ختمة إضافية</button>` : ''}</article>` : ''}
+      ${cards}`;
   }
   function openJuz(j) {
     const rec = state.juz[j] || {}; const st = juzStatus(j); const r = rajabInfo();
@@ -611,13 +967,14 @@
     return `${secTitle('غِراسي الخاصة')}
       <article class="card">${cornerOrn('tl')}${list}<button class="btn btn-primary btn-block" style="margin-top:14px" data-act="habit-new">＋ أضف غرسة شخصية</button></article>
       ${archived.length ? `${secTitle('الأرشيف', 'إنجازاتها محفوظة')}<article class="card">${archived.map(h => `<div class="habit paused"><div class="ic">${esc(h.icon)}</div><div class="info"><b>${esc(h.name)}</b><span>مؤرشفة</span></div><button class="btn btn-soft btn-sm" data-act="habit-edit" data-arg="${h.id}">عرض</button></div>`).join('')}</article>` : ''}
-      <div id="duas"></div>${secTitle('من القلب إلى السماء')}${duaLibrary()}`;
+      <div id="duabook"></div>${secTitle('دعوات أحملها إلى رمضان', 'دفتري الشخصي')}${duaBookSection()}
+      <div id="duas"></div>${secTitle('من القلب إلى السماء', 'أدعية مأثورة')}${duaLibrary()}`;
   }
   function duaLibrary() {
     const cats = [{ id: 'fav', title: '⭐ المفضّلة' }].concat(C.duaCategories);
     const items = duaCat === 'fav' ? C.duas.filter(d => state.favorites.includes(d.id)) : C.duas.filter(d => d.cat.includes(duaCat));
     return `<article class="card"><div class="tabs">${cats.map(c => `<button class="chip ${duaCat === c.id ? 'on' : ''}" data-act="dua-cat" data-arg="${c.id}">${c.title}</button>`).join('')}</div>
-      <div style="margin-top:12px">${items.length ? items.map(d => `<div class="dua-item"><button class="fav ${state.favorites.includes(d.id) ? 'on' : ''}" data-act="fav" data-arg="${d.id}" aria-label="حفظ في المفضّلة">★</button><p class="sacred sm">${d.text}</p><span class="src">${d.source}</span></div>`).join('') : '<div class="empty">لم تحفظ أدعية مفضّلة بعد. اضغط ★ بجانب أي دعاء.</div>'}</div></article>`;
+      <div style="margin-top:12px">${items.length ? items.map(d => `<div class="dua-item"><button class="fav ${state.favorites.includes(d.id) ? 'on' : ''}" data-act="fav" data-arg="${d.id}" aria-label="حفظ في المفضّلة">★</button><span class="tag-mathur">مأثور</span><p class="sacred sm">${d.text}</p><span class="src">${d.source}</span></div>`).join('') : '<div class="empty">لم تحفظ أدعية مفضّلة بعد. اضغط ★ بجانب أي دعاء.</div>'}</div></article>`;
   }
   function openHabitForm(id) {
     const h = id ? Object.assign({}, state.habits.find(x => x.id === id)) : { id: null, name: '', desc: '', icon: '📖', type: 'check', target: 1, freq: 'daily', days: [], reminderOn: false, reminder: '20:00', duaId: '' };
@@ -647,55 +1004,81 @@
   }
 
   /* ---------- المحصلة ---------- */
-  function renderSummary() {
-    const t = totals(); const js = juzStats(); const r = rajabInfo();
-    const stat = (icon, val, label, small) => `<div class="stat"><div class="si">${icon}</div><b>${val}</b><span>${label}</span>${small ? `<small>${small}</small>` : ''}</div>`;
-    const habitStats = state.habits.map(h => { const o = t.habits[h.id] || { sum: 0, days: 0, full: 0 }; return stat(esc(h.icon), h.type === 'count' ? o.sum : o.days, esc(h.name), h.type === 'count' ? `أيام بلغت الهدف: ${o.full}` : 'يومًا'); }).join('');
-    // التقويم
-    const blanks = wday(r.start); let cal = ['أحد', 'اثنين', 'ثلاثاء', 'أربعاء', 'خميس', 'جمعة', 'سبت'].map(w => `<div class="wd">${w}</div>`).join('');
-    for (let i = 0; i < blanks; i++) cal += '<div class="cal-day empty"></div>';
-    const tk = todayKey();
-    for (let i = 0; i < r.L; i++) {
-      const k = addDays(r.start, i); const d = getDay(k); const future = k > tk;
-      const dots = [];
-      if (Object.values(state.juz).some(x => x.done && x.date === k)) dots.push('#1f6b4f');
+  function monthCalendar(start, len, tk) {
+    let cal = ['أحد', 'اثنين', 'ثلاثاء', 'أربعاء', 'خميس', 'جمعة', 'سبت'].map(w => `<div class="wd">${w}</div>`).join('');
+    for (let i = 0; i < wday(start); i++) cal += '<div class="cal-day empty"></div>';
+    const juzDates = new Set(Object.values(state.juz).filter(x => x.done).map(x => x.date));
+    (state.khatmas || []).forEach(km => Object.values(km.juz || {}).forEach(x => { if (x.done) juzDates.add(x.date); }));
+    for (let i = 0; i < len; i++) {
+      const k = addDays(start, i); const d = getDay(k); const future = k > tk; const dots = [];
+      if (juzDates.has(k)) dots.push('#1f6b4f');
       if (d.dhikr && Object.values(d.dhikr).some(v => v > 0)) dots.push('#c89b3c');
-      if (state.qiyam[k]) dots.push('#1d3557');
-      if ((d.ghirsa && d.ghirsa.done) || d.fast || (d.habits && Object.values(d.habits).some(v => v > 0))) dots.push('#6b7d3a');
+      if (state.qiyam[k] || (state.taraweeh || {})[k]) dots.push('#1d3557');
+      if ((d.ghirsa && d.ghirsa.done) || d.fast || d.rfast === 'done' || (d.step && d.step.done) || (d.habits && Object.values(d.habits).some(v => v > 0))) dots.push('#6b7d3a');
       cal += `<button class="cal-day ${dots.length ? 'has' : ''} ${k === tk ? 'today' : ''} ${future ? 'future' : ''}" ${future ? 'disabled' : ''} data-act="cal-day" data-arg="${k}">${i + 1}<small>${gregStr(k, true).split(' ')[0]}</small><span class="dots">${dots.map(c => `<i style="background:${c}"></i>`).join('')}</span></button>`;
     }
+    return cal;
+  }
+  function renderSummary() {
+    const rg = summaryRange || curPhase(); const t = totals(); const js = juzStats(); const SB = seasonBounds(); const tk = todayKey();
+    const names = { rajab: 'رجب', shaban: 'شعبان', ramadan: 'رمضان' };
+    const stat = (icon, val, label, small) => `<div class="stat"><div class="si">${icon}</div><b>${val}</b><span>${label}</span>${small ? `<small>${small}</small>` : ''}</div>`;
+    const habitStats = state.habits.map(h => { const o = t.habits[h.id] || { sum: 0, days: 0, full: 0 }; return stat(esc(h.icon), h.type === 'count' ? o.sum : o.days, esc(h.name), h.type === 'count' ? `أيام بلغت الهدف: ${o.full}` : 'يومًا'); }).join('');
+    const calPhase = rg === 'all' ? curPhase() : rg; const mb = SB[calPhase]; const mStart = mb[0], mLen = mb[2];
+    const cal = monthCalendar(mStart, mLen, tk);
     // رسم بياني للأذكار
-    const W = 600, Hh = 170, bw = W / r.L; let maxV = 100; const rows = [];
-    for (let i = 0; i < r.L; i++) { const d = getDay(addDays(r.start, i)).dhikr || {}; const vals = C.dhikr.map(x => d[x.id] || 0); rows.push(vals); maxV = Math.max(maxV, vals.reduce((a, b) => a + b, 0)); }
+    const W = 600, Hh = 170, bw = W / mLen; let maxV = 100; const rows = [];
+    for (let i = 0; i < mLen; i++) { const d = getDay(addDays(mStart, i)).dhikr || {}; const vals = C.dhikr.map(x => d[x.id] || 0); rows.push(vals); maxV = Math.max(maxV, vals.reduce((a, b) => a + b, 0)); }
     let bars = '';
     rows.forEach((vals, i) => { let y = Hh - 20; vals.forEach((v, j) => { const h = v / maxV * (Hh - 36); if (h > 0) { y -= h; bars += `<rect x="${W - (i + 1) * bw + 2}" y="${y.toFixed(1)}" width="${(bw - 4).toFixed(1)}" height="${h.toFixed(1)}" rx="3" fill="${DHIKR_COLORS[C.dhikr[j].id]}"/>`; } }); if ((i + 1) % 5 === 0 || i === 0) bars += `<text x="${W - (i + 0.5) * bw}" y="${Hh - 4}" text-anchor="middle" font-size="11" fill="#7c8774">${i + 1}</text>`; });
-    const chart = `<svg class="chart" viewBox="0 0 ${W} ${Hh}" role="img" aria-label="الأذكار اليومية خلال رجب"><line x1="0" x2="${W}" y1="${Hh - 20}" y2="${Hh - 20}" stroke="#e2d9c0"/>${bars}</svg>
+    const chart = `<svg class="chart" viewBox="0 0 ${W} ${Hh}" role="img" aria-label="الأذكار اليومية خلال ${names[calPhase]}"><line x1="0" x2="${W}" y1="${Hh - 20}" y2="${Hh - 20}" stroke="#e2d9c0"/>${bars}</svg>
       <div class="legend">${C.dhikr.map(x => `<span><i style="background:${DHIKR_COLORS[x.id]}"></i>${x.title}</span>`).join('')}</div>`;
-    // الاستمرارية
-    let streak = ''; for (let i = 0; i < r.L; i++) { const k = addDays(r.start, i); const d = getDay(k); const any = (d.dhikr && Object.values(d.dhikr).some(v => v > 0)) || d.fast || (d.ghirsa && d.ghirsa.done) || state.qiyam[k] || Object.values(state.juz).some(x => x.done && x.date === k) || (d.habits && Object.values(d.habits).some(v => v > 0)); streak += `<rect x="${W - (i + 1) * bw + 2}" y="4" width="${bw - 4}" height="22" rx="6" fill="${any ? '#4f9a78' : (k > tk ? '#f3eedf' : '#e7dfc8')}"/>`; }
-
-    return `${secTitle('محصّلة رجب')}
-      <div class="range-toggle"><button class="chip ${summaryRange === 'rajab' ? 'on' : ''}" data-act="range" data-arg="rajab">شهر رجب</button><button class="chip ${summaryRange === 'all' ? 'on' : ''}" data-act="range" data-arg="all">كل السجلات</button></div>
+    let streak = ''; for (let i = 0; i < mLen; i++) { const k = addDays(mStart, i); const d = getDay(k); const any = (d.dhikr && Object.values(d.dhikr).some(v => v > 0)) || d.fast || d.rfast === 'done' || (d.step && d.step.done) || (d.ghirsa && d.ghirsa.done) || state.qiyam[k] || (state.taraweeh || {})[k] || Object.values(state.juz).some(x => x.done && x.date === k) || (d.habits && Object.values(d.habits).some(v => v > 0)); streak += `<rect x="${W - (i + 1) * bw + 2}" y="4" width="${bw - 4}" height="22" rx="6" fill="${any ? '#4f9a78' : (k > tk ? '#f3eedf' : '#e7dfc8')}"/>`; }
+    const khatmaStatsHtml = (state.khatmas || []).filter(km => rg === 'all' || km.phase === rg).map(km => { const ks = khatmaStats(km); return stat('📗', ks.done + '/30', esc(km.title), ks.pct + '% من الختمة'); }).join('');
+    const quranSec = rg === 'rajab'
+      ? `${stat('📖', js.done, 'جزءًا مكتملًا')}${stat('🌙', js.pct + '%', 'نسبة إتمام الختمة')}${stat('⏳', js.remaining, 'جزءًا متبقيًا')}${stat('🗓️', js.missed, 'جزءًا مؤجّلًا')}`
+      : `${stat('📖', t.juzRead, rg === 'all' ? 'جزءًا قُرئ في الرحلة' : 'جزءًا قُرئ في ' + names[rg])}${stat('🌱', js.done + '/30', 'ختمة رجب', js.missed ? js.missed + ' أجزاء للتعويض' : 'مكتملة الأجزاء المسجّلة')}${khatmaStatsHtml}`;
+    const worship = [stat('🌌', t.nights, 'ليلة قيام'), stat('🕌', t.rakaat, 'ركعة في قيام الليل')];
+    if (rg === 'ramadan' || rg === 'all') worship.push(stat('🏮', t.taraNights, 'ليلة تراويح', t.taraRakaat + ' ركعة'), stat('🌃', t.worshipNights, 'ليلة قيام أو تراويح', 'تُحسب الليلة مرة واحدة'), stat('🌙', t.rfast, 'يومًا صمته من رمضان', t.rExcuse ? 'أيام العذر: ' + t.rExcuse : ''));
+    if (rg !== 'ramadan') worship.push(stat('☀️', t.fasts, rg === 'shaban' ? 'يوم صيام في شعبان' : 'يوم صيام نافلة'));
+    worship.push(stat('🌱', t.ghiras, 'غرسة يوم مكتملة'));
+    if (rg === 'shaban' || rg === 'all') worship.push(stat('👣', t.steps, 'خطوة نحو رمضان'));
+    worship.push(stat('🤲', t.bookPrays, 'مرة دعوت من دفتري'));
+    const extras = [];
+    if ((rg === 'shaban' || rg === 'all') && state.letter && state.letter.savedAt) extras.push(stat('💌', '✓', 'كتبت رسالتك إلى رمضان'));
+    if ((rg === 'ramadan' || rg === 'all') && (state.ramadanGoals || []).length) { const g = state.ramadanGoals; extras.push(stat('🎯', g.filter(x => x.done).length + '/' + g.length, 'من أهدافي في رمضان')); }
+    const title = rg === 'all' ? 'محصّلة الرحلة كاملة' : 'محصّلة ' + names[rg];
+    return `${secTitle(title)}
+      <div class="range-toggle tabs">${[['rajab', 'محصّلة رجب'], ['shaban', 'محصّلة شعبان'], ['ramadan', 'محصّلة رمضان'], ['all', 'الرحلة كاملة']].map(([k, l]) => `<button class="chip ${rg === k ? 'on' : ''}" data-act="range" data-arg="${k}">${l}</button>`).join('')}</div>
       <div class="callout info">هذه الأرقام تنظيمية لمتابعة الاستمرارية فقط، ولا تُجمع في درجة واحدة، وليست مقياسًا للأجر أو التقوى.</div>
-      ${secTitle('القرآن')}<div class="stats-grid">${stat('📖', js.done, 'جزءًا مكتملًا')}${stat('🌙', js.pct + '%', 'نسبة إتمام الختمة')}${stat('⏳', js.remaining, 'جزءًا متبقيًا')}${stat('🗓️', js.missed, 'جزءًا مؤجّلًا')}</div>
+      ${secTitle('القرآن')}<div class="stats-grid">${quranSec}</div>
       ${secTitle('الذكر')}<div class="stats-grid">${stat('📿', t.istighfar.toLocaleString('en'), 'مجموع الاستغفار')}${stat('💚', t.salawat.toLocaleString('en'), 'الصلاة على النبي ﷺ')}${stat('✨', t.hawqala.toLocaleString('en'), 'مجموع الحوقلة')}</div>
-      ${secTitle('العبادات والأعمال')}<div class="stats-grid">${stat('🌌', t.nights, 'ليلة قيام')}${stat('🕌', t.rakaat, 'ركعة في قيام الليل')}${stat('☀️', t.fasts, 'يوم صيام')}${stat('🌱', t.ghiras, 'غرسة يوم مكتملة')}</div>
+      ${secTitle('العبادات والأعمال')}<div class="stats-grid">${worship.join('')}${extras.join('')}</div>
       ${state.habits.length ? `${secTitle('غِراسي الخاصة')}<div class="stats-grid">${habitStats}</div>` : ''}
-      ${secTitle('تقويم رجب', 'اضغط يومًا لمراجعته')}<article class="card"><div class="cal">${cal}</div>
-        <div class="legend"><span><i style="background:#1f6b4f"></i>قرآن</span><span><i style="background:#c89b3c"></i>أذكار</span><span><i style="background:#1d3557"></i>قيام</span><span><i style="background:#6b7d3a"></i>غِراس وصيام</span></div></article>
+      ${secTitle('تقويم ' + names[calPhase], 'اضغط يومًا لمراجعته')}<article class="card"><div class="cal">${cal}</div>
+        <div class="legend"><span><i style="background:#1f6b4f"></i>قرآن</span><span><i style="background:#c89b3c"></i>أذكار</span><span><i style="background:#1d3557"></i>قيام وتراويح</span><span><i style="background:#6b7d3a"></i>غِراس وصيام</span></div></article>
       ${secTitle('الأذكار اليومية')}<article class="card">${chart}</article>
       ${secTitle('الاستمرارية', 'كل يوم فيه عمل مسجّل')}<article class="card"><svg class="chart" viewBox="0 0 ${W} 30">${streak}</svg><p class="note">أيام فيها عمل مسجّل: ${t.activeDays} — كل خطوة محفوظة، ولا لوم على ما فات.</p></article>
-      ${secTitle('حديقة غِراسي')}<div class="garden-wrap">${gardenSVG(gardenPoints(), true)}<div class="garden-caption">🌿 شتلتك تكبر مع ما تسجّله من أعمال، ولا تذبل عند التوقف. هي تمثيل بصري فقط، وليست مقياسًا للأجر أو قبول الأعمال.</div></div>`;
+      ${secTitle('حديقة غِراسي')}<div class="garden-wrap">${gardenSVG(gardenPoints(), true)}<div class="garden-caption">${gardenCaption()}</div></div>`;
+  }
+  function gardenCaption() {
+    const p = curPhase();
+    const lead = p === 'shaban' ? '💧 موسم السُّقيا: تنبت البراعم على غِراسك' : p === 'ramadan' ? '🌸 موسم الإزهار: تتفتح الأزهار وتضيء الفوانيس' : '🌿 موسم الغرس: شتلتك تكبر مع ما تسجّله';
+    return lead + '. الحديقة ترافقك من رجب إلى رمضان ولا تذبل أبدًا، وهي تمثيل بصري لما سجّلته فقط، وليست مقياسًا للأجر أو قبول الأعمال.';
   }
   function openDayDetail(k) {
     const d = getDay(k); const g = d.ghirsa && C.ghiras.find(x => x.id === d.ghirsa.id);
     const juzRead = Object.keys(state.juz).filter(j => state.juz[j].done && state.juz[j].date === k);
+    const pdk = phaseDay(k);
     const q = state.qiyam[k];
     const lines = [
-      ['📖 القرآن', juzRead.length ? 'الجزء ' + juzRead.join('، ') : '—'],
+      ['📖 ختمة رجب', juzRead.length ? 'الجزء ' + juzRead.join('، ') : '—'],
       ...C.dhikr.map(x => ['📿 ' + x.title, (d.dhikr || {})[x.id] || 0]),
       ['🌌 قيام الليل (مساء هذا اليوم)', q ? q.rakaat + ' ركعات' : '—'],
-      ['☀️ الصيام', d.fast ? 'تم' : '—'],
+      ['☀️ الصيام', d.fast ? 'تم' : (d.rfast === 'done' ? 'صيام رمضان ✓' : (d.rfast ? 'عذر' : '—'))],
+      ...((state.taraweeh || {})[k] ? [['🏮 التراويح (مساء هذا اليوم)', state.taraweeh[k].rakaat + ' ركعات']] : []),
+      ...(d.step ? [['👣 خطوة نحو رمضان', C.steps[d.step.i] + (d.step.done ? ' ✓' : '')]] : []),
+      ...(state.khatmas || []).map(km => [esc('📗 ' + km.title), Object.keys(km.juz || {}).filter(j => km.juz[j].done && km.juz[j].date === k).map(j => 'الجزء ' + j).join('، ') || '—']),
       ['🌱 غرسة اليوم', g ? g.title + (d.ghirsa.done ? ' ✓' : ' (لم تُتم)') : '—'],
       ...state.habits.filter(h => (d.habits || {})[h.id]).map(h => [esc(h.icon + ' ' + h.name), h.type === 'count' ? d.habits[h.id] + '/' + h.target : '✓'])
     ];
@@ -720,6 +1103,15 @@
         <div class="callout" style="margin:10px 0">الموعد تقديري حتى ثبوت رؤية الهلال. عدّله هنا وفق الإعلان الرسمي في بلدك.</div>
         <div class="field"><label for="sRam">تاريخ 1 رمضان (ميلادي)</label><input class="input" type="date" id="sRam" value="${(ramadanInfo() || {}).start || ''}" data-act="set-ram"></div>
         <button class="btn btn-ghost btn-block" data-act="set-ram-auto">الرجوع إلى الموعد التقديري التلقائي</button></article>
+      ${(() => { const SB = seasonBounds(); const f = k => `${dayName(k)} ${gregStr(k)}`; return `${secTitle('مواسم الرحلة')}
+      <article class="card"><div class="set-row"><div class="lbl"><b>🌱 رجب</b><span>${f(SB.rajab[0])} · ${SB.rajab[2]} يومًا</span></div></div>
+        <div class="set-row"><div class="lbl"><b>💧 شعبان</b><span>يبدأ تلقائيًا بعد رجب: ${f(SB.shaban[0])} · ${SB.shaban[2]} يومًا</span></div></div>
+        <div class="set-row"><div class="lbl"><b>🌙 رمضان</b><span>${f(SB.ramadan[0])} (تقديري حتى ثبوت الرؤية)</span></div></div>
+        <p class="note">تتغير هوية التطبيق (الاسم والألوان والزخارف) تلقائيًا مع كل شهر. لتصحيح البدايات وفق الإعلان الرسمي: عدّل «تاريخ 1 رجب» و«عدد أيام رجب» (فيتحدد أول شعبان)، و«تاريخ 1 رمضان».</p></article>
+      ${secTitle('وضع المعاينة', 'تجريبي')}
+      <article class="card"><p style="color:var(--ink-2)">عاين تصميم كل شهر وشاشات الانتقال ببيانات تجريبية منفصلة، دون تغيير التاريخ الحقيقي أو التأثير على إنجازاتك.</p>
+        <div class="row" style="margin-top:10px"><button class="btn btn-soft btn-sm" data-act="prev" data-arg="rajab">🌱 تصميم رجب</button><button class="btn btn-soft btn-sm" data-act="prev" data-arg="shaban">💧 تصميم شعبان</button><button class="btn btn-soft btn-sm" data-act="prev" data-arg="ramadan">🌙 تصميم رمضان</button></div>
+        <div class="row" style="margin-top:8px"><button class="btn btn-ghost btn-sm" data-act="prev" data-arg="shaban|transition">انتقال رجب ← شعبان</button><button class="btn btn-ghost btn-sm" data-act="prev" data-arg="ramadan|transition">انتقال شعبان ← رمضان</button><button class="btn btn-ghost btn-sm" data-act="prev" data-arg="ramadan|letter">💌 فتح رسالة رمضان</button></div></article>`; })()}
       ${secTitle('التوقيت')}
       <article class="card"><div class="field"><label for="sTz">المنطقة الزمنية</label><select id="sTz" data-act="set-tz">${tzs.map(t => `<option value="${t[0]}" ${s.tz === t[0] ? 'selected' : ''}>${t[1]}</option>`).join('')}</select></div>
         <div class="field"><label for="sNight">نهاية ليلة القيام (قبل الفجر)</label><select id="sNight" data-act="set-night">${[3, 4, 5, 6].map(h => `<option value="${h}" ${s.nightEndHour === h ? 'selected' : ''}>الساعة ${h}:00 صباحًا</option>`).join('')}</select></div></article>
@@ -806,7 +1198,16 @@
   /* ================= التذكيرات ================= */
   function remindersToday() {
     const tk = todayKey(); const w = wday(tk);
-    const base = state.reminders.filter(r => r.enabled && r.days.includes(w)).map(r => ({ id: r.id, icon: r.icon, title: r.title, body: r.body, time: r.time }));
+    const ph = phaseOf(tk); const tomorrow = addDays(tk, 1); const ramS = seasonBounds().ramadan[0]; const toRam = diff(ramS, tomorrow);
+    const base = state.reminders.filter(r => r.enabled && r.days.includes(w)).filter(r => {
+      if (r.id === 'iftar-dua') return ph === 'ramadan';
+      if (r.id === 'mon-fast' || r.id === 'thu-fast') return phaseOf(tomorrow) !== 'ramadan'; // لا تذكير بصيام النافلة في رمضان
+      return true;
+    }).map(r => {
+      const o = { id: r.id, icon: r.icon, title: r.title, body: r.body, time: r.time };
+      if ((r.id === 'mon-fast' || r.id === 'thu-fast') && toRam >= 1 && toRam <= 2) o.body = 'إن كان صيام الاثنين والخميس عادتك فصُمه إن استطعت؛ فقد نُهي عن تقدّم رمضان بصوم يوم أو يومين إلا لمن كانت له عادة.';
+      return o;
+    });
     const hab = state.habits.filter(h => h.reminderOn && h.reminder && habitDue(h, tk)).map(h => ({ id: 'h-' + h.id, icon: h.icon, title: h.name, body: 'تذكير بغرستك الشخصية.', time: h.reminder }));
     return base.concat(hab).sort((a, b) => a.time.localeCompare(b.time)).map(r => Object.assign(r, { key: r.id + '|' + tk, fired: !!state.fired[r.id + '|' + tk] }));
   }
@@ -825,6 +1226,7 @@
     const tk = todayKey();
     if (tick.last && tick.last !== tk) { if (viewKey === tick.last) viewKey = tk; qiyamPick = 0; render(); }
     tick.last = tk;
+    if (preview) return;
     const now = nowHM(); const nowMin = now.h * 60 + now.m;
     remindersToday().forEach(r => {
       if (r.fired) return; const [h, m] = r.time.split(':').map(Number); const tm = h * 60 + m;
@@ -945,6 +1347,53 @@
       case 'juz-reset': setJuz(+arg, null); closeSheetSilently(); render(); break;
       case 'juz-extra': { const j = nextUnreadJuz(); if (j) { setJuz(j, { done: true, pct: 100, missed: false }, todayKey()); toast('تقبّل الله — الجزء ' + j + ' 📖'); render(); } break; }
       case 'range': summaryRange = arg; render(); break;
+      case 't-close': closeTransition(); break;
+      case 'step-done': case 'step-undo': { const st = getStep(viewKey); st.done = name === 'step-done'; if (st.done) { st.doneAt = Date.now(); toast('خطوة مباركة نحو رمضان 👣'); vibrate(12); } save(); render(); break; }
+      case 'letter-edit': openLetterEditor(); break;
+      case 'letter-save': {
+        const answers = {}; C.letter.questions.forEach((_, i) => { const v = ($('#lq' + i) || {}).value; if (v && v.trim()) answers[i] = v.trim(); });
+        const text = (($('#lfree') || {}).value || '').trim();
+        if (!text && !Object.keys(answers).length) { toast('اكتب شيئًا في رسالتك أولًا'); break; }
+        state.letter = Object.assign(state.letter || {}, { answers, text, savedAt: Date.now(), year: seasonBounds().year }); save();
+        closeSheet(); toast('حُفظت رسالتك — تنتظرك في رمضان 💌'); break;
+      }
+      case 'letter-open': openLetter(); break;
+      case 'goto-book': tab = 'ghiras'; render(); setTimeout(() => { const e = $('#duabook'); e && e.scrollIntoView({ behavior: 'smooth' }); }, 60); break;
+      case 'book-cat': bookCat = arg; render(); break;
+      case 'book-new': openBookForm(null); break;
+      case 'book-edit': openBookForm(arg); break;
+      case 'book-save': {
+        const text = (($('#bkText') || {}).value || '').trim(); const cat = ($('#bkCat') || {}).value || 'other';
+        if (!text) { toast('اكتب نص الدعوة'); break; }
+        state.duaBook = state.duaBook || [];
+        if (arg) { const d = state.duaBook.find(x => x.id === arg); if (d) { d.text = text; d.cat = cat; d.updated = Date.now(); } }
+        else state.duaBook.push({ id: uid(), cat, text, created: todayKey(), prayed: {} });
+        save(); closeSheet(); toast('حُفظت الدعوة في دفترك 🤲'); break;
+      }
+      case 'book-del': { const id = arg; confirmSheet('حذف الدعوة؟', 'ستُحذف هذه الدعوة من دفترك.', 'حذف', () => { state.duaBook = (state.duaBook || []).filter(x => x.id !== id); save(); }); break; }
+      case 'book-pray': { const d = (state.duaBook || []).find(x => x.id === arg); if (!d) break; const tk = todayKey(); d.prayed = d.prayed || {}; if (d.prayed[tk]) delete d.prayed[tk]; else { d.prayed[tk] = Date.now(); toast('تقبّل الله دعاءك 🤲'); } save(); render(); break; }
+      case 'goal-add': { const v = (($('#goalIn') || {}).value || '').trim(); if (!v) { toast('اكتب الهدف أولًا'); break; } state.ramadanGoals = state.ramadanGoals || []; state.ramadanGoals.push({ id: uid(), text: v.slice(0, 120), done: false }); save(); render(); break; }
+      case 'goal-toggle': { const g = (state.ramadanGoals || []).find(x => x.id === arg); if (g) { g.done = !g.done; save(); if (g.done) toast('ما شاء الله، تحقق هدفك 🎯'); render(); } break; }
+      case 'goal-del': state.ramadanGoals = (state.ramadanGoals || []).filter(x => x.id !== arg); save(); render(); break;
+      case 'rfast': { const d = ensureDay(viewKey); if (arg) d.rfast = arg; else delete d.rfast; if (arg === 'done') { toast('تقبّل الله صيامك 🌙'); vibrate(12); } save(); render(); break; }
+      case 'rfast-ex': { const e = $('#rfastEx'); if (e) e.hidden = !e.hidden; break; }
+      case 'tara-pick': taraPick = +arg; { const o = $('#taraOther'); if (o) o.value = ''; } document.querySelectorAll('[data-act="tara-pick"]').forEach(b => b.classList.toggle('on', b.dataset.arg === arg)); break;
+      case 'tara-save': {
+        const other = parseInt(($('#taraOther') || {}).value, 10); const nk = nightKeyFor(viewKey); state.taraweeh = state.taraweeh || {};
+        const n = other > 0 ? other : (taraPick || (state.taraweeh[nk] || {}).rakaat || 0);
+        if (!n) { toast('اختر عدد الركعات أولًا'); break; }
+        state.taraweeh[nk] = { rakaat: Math.min(n, 100), at: Date.now() }; save(); taraPick = 0; toast('تقبّل الله قيامك 🏮'); render(); break;
+      }
+      case 'tara-clear': delete (state.taraweeh || {})[nightKeyFor(viewKey)]; save(); taraPick = 0; render(); break;
+      case 'fast-day': { if (arg > todayKey()) break; const d = ensureDay(arg); if (d.fast) delete d.fast; else { d.fast = true; toast('سُجّل صيام ' + dayName(arg)); } save(); render(); break; }
+      case 'khatma-start': startKhatma(curPhase()); toast('بدأت ختمة جديدة — بارك الله فيك 📗'); render(); break;
+      case 'kj-toggle': {
+        const [kid, js] = arg.split('|'); const km = (state.khatmas || []).find(x => x.id === kid); if (!km) break; const j = +js;
+        if ((km.juz[j] || {}).done) delete km.juz[j]; else { km.juz[j] = { done: true, date: todayKey(), at: Date.now() }; toast('تقبّل الله — الجزء ' + j + ' من ' + km.title + ' 📖'); }
+        save(); render(); break;
+      }
+      case 'prev': { const [ph, what] = arg.split('|'); startPreview(ph, what); break; }
+      case 'prev-exit': exitPreview(); break;
       case 'cal-day': openDayDetail(arg); break;
       case 'edit-day': viewKey = arg; tab = 'today'; closeSheet(); window.scrollTo({ top: 0, behavior: 'smooth' }); break;
       case 'set-len': state.settings.monthLength = +arg; if (state.settings.autoStart) { state.settings.autoStart = false; state.settings.rajabStart = rajabInfo().start; } save(); toast('تم ضبط عدد أيام رجب: ' + arg); render(); break;
@@ -953,12 +1402,12 @@
       case 'notif-perm': try { Notification.requestPermission().then(() => render()); } catch (e) { toast('تعذّر طلب الإذن'); } break;
       case 'notif-test': notify({ icon: '🔔', title: 'تذكير تجريبي', body: 'هكذا ستظهر تذكيرات الخير.', key: 'test' + Date.now() }); break;
       case 'goto-settings': tab = 'settings'; closeSheet(); break;
-      case 'export': exportData(); break;
+      case 'export': if (preview) { toast('اخرج من وضع المعاينة أولًا'); break; } exportData(); break;
       case 'copy-export': { const t = $('#exportText'); t.select(); try { navigator.clipboard.writeText(t.value).then(() => toast('تم النسخ'), () => { document.execCommand('copy'); toast('تم النسخ'); }); } catch (e) { document.execCommand('copy'); } break; }
-      case 'import': openImport(); break;
+      case 'import': if (preview) { toast('اخرج من وضع المعاينة أولًا'); break; } openImport(); break;
       case 'pick-file': $('#importFile').click(); break;
       case 'import-text': applyImport($('#importText').value); break;
-      case 'reset': confirmSheet('مسح جميع البيانات؟', 'ستُحذف جميع الإنجازات والإعدادات من هذا المتصفح. ننصح بتصدير نسخة احتياطية أولًا.', 'مسح الكل', () => { state = defaultState(); save(); viewKey = todayKey(); toast('تم مسح البيانات'); }); break;
+      case 'reset': if (preview) { toast('اخرج من وضع المعاينة أولًا'); break; } confirmSheet('مسح جميع البيانات؟', 'ستُحذف جميع الإنجازات والإعدادات من هذا المتصفح. ننصح بتصدير نسخة احتياطية أولًا.', 'مسح الكل', () => { state = defaultState(); save(); viewKey = todayKey(); toast('تم مسح البيانات'); }); break;
       case 'confirm-yes': { const f = confirmFn; confirmFn = null; f && f(); closeSheet(); break; }
       case 'install': if (installEvt) { installEvt.prompt(); installEvt.userChoice.finally(() => { installEvt = null; render(); }); } break;
     }
@@ -983,7 +1432,7 @@
     act(a, el.dataset.arg, el);
   });
   document.addEventListener('keydown', e => {
-    if (e.key === 'Escape') closeSheet();
+    if (e.key === 'Escape') { if ($('#transition')) closeTransition(); else closeSheet(); }
     if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('.card.tap[data-act]')) { e.preventDefault(); act(e.target.dataset.act, e.target.dataset.arg, e.target); }
   });
   document.addEventListener('change', e => {

@@ -10,6 +10,7 @@ window.GHIRAS_CONFIG = {
   rajabStart: "2026-12-11",   // الجمعة 11 كانون الأول 2026 = 1 رجب 1448
   rajabLength: null,          // 29 أو 30 بعد الإعلان عن رؤية هلال شعبان (اتركه null للتقدير)
   ramadanStart: "",           // مثال: "2027-02-09" بعد الإعلان الرسمي (اتركه فارغًا للتقدير)
+  ramadanLength: null,        // 29 أو 30 (اتركه null = 30)
 
   goatcounterCode: "",        // مثال: "ghiras-rajab"
   showVisitorCount: true      // إظهار عدد الزوار في صفحة الإعدادات
